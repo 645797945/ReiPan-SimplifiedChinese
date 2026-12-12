@@ -28,3 +28,9 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DREIPAN_COMPILE_SHADERS=OFF
           cmake --build build --target ReiPan
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReiPan-SC-hdpack-win64
+          path: build/ReiPan/
+          if-no-files-found: error

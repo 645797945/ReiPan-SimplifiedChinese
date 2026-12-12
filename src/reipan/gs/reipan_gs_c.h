@@ -31,6 +31,9 @@ unsigned char *ReiPan_GsDownloadTexture(sceGsTex0 *tex0, uint64_t *hash);
  * the raw-alpha path in the renderer. TCC=RGB reads as 0x80. */
 unsigned char *ReiPan_GsDownloadTextureRawAlpha(sceGsTex0 *tex0);
 uint64_t ReiPan_GetTextureHash(sceGsTex0 *tex0);
+/* PCSX2 HD texture pack key, for the replacement-pack probe. */
+int ReiPan_GsGetTexturePackKey(sceGsTex0 *tex0, uint64_t *out_tex_hash,
+                               uint64_t *out_clut_hash, uint32_t *out_bits);
 
 void ReiPan_GsResetFrameMetrics(void);
 int ReiPan_GsGetUploadCount(void);

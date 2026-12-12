@@ -1,6 +1,7 @@
 #include "reipan_renderer.h"
 #include "reipan_version.h"
 #include "reipan_font_textures.h"
+#include "reipan_hdpack.h"
 #include "reipan/os/reipan_host.h"
 
 #include "../gs/reipan_gs.h"
@@ -10946,6 +10947,9 @@ TextureEntry *GetTexture(const sceGsTex0 *tex0, bool raw_alpha)
 
     /* The content hash above already covers the source texels and CLUT.  Asking
      * the decoder for it again doubled the hashing cost of every cold miss. */
+    /* Probe-only pass: does this cold texture have a PCSX2-style replacement? */
+    ReiPanHdPack::Probe((sceGsTex0 *)tex0);
+
     auto *texels = raw_alpha ? ReiPan_GsDownloadTextureRawAlpha((sceGsTex0 *)tex0)
                              : ReiPan_GsDownloadTexture((sceGsTex0 *)tex0, nullptr);
     if (texels == nullptr)

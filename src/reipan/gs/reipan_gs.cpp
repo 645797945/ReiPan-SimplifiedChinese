@@ -2,6 +2,9 @@
 #include "reipan_gs_c.h"
 #include "../reipan_profiler.h"
 
+#define XXH_INLINE_ALL
+#include "xxhash.h"
+
 #include <SDL3/SDL_thread.h>
 
 #include <algorithm>
@@ -1689,6 +1692,67 @@ uint64_t ReiPan_GetTextureHash(sceGsTex0 *tex0)
     }
 
     return hash;
+}
+
+/* PCSX2 HD texture pack lookup key, in the same terms as
+ * GSTextureCache::HashCacheKey / GSTextureReplacements.cpp:
+ *   TEX0 hash = XXH3-64 over the texture's bytes as they lie in GS memory,
+ *   CLUT hash = XXH3-64 over the 16 or 256 palette entries as RGBA32,
+ *   bits      = PSM | TW << 6 | TH << 10.
+ * The pack's filenames are %016llx-%016llx-%08x.dds (or %016llx-%08x.dds
+ * for direct-colour textures).  Probe-only for now: no texture is replaced. */
+extern "C" int ReiPan_GsGetTexturePackKey(sceGsTex0 *tex0,
+                                          uint64_t *out_tex_hash,
+                                          uint64_t *out_clut_hash,
+                                          uint32_t *out_bits)
+{
+    if (tex0 == nullptr || out_tex_hash == nullptr ||
+        out_clut_hash == nullptr || out_bits == nullptr)
+    {
+        return 0;
+    }
+    *out_tex_hash = 0;
+    *out_clut_hash = 0;
+    *out_bits = 0;
+
+    if (!g_first_upload_done) return 0;
+
+    int addr = 0;
+    int size = 0;
+    if (!GetRawTextureRegion(tex0, &addr, &size)) return 0;
+
+    auto &mem = ReiPan::GS::gsHelper.mem_;
+    if ((size_t)addr >= mem.size()) return 0;
+    if ((size_t)addr + (size_t)size > mem.size())
+    {
+        size = (int)(mem.size() - (size_t)addr);
+    }
+
+    *out_tex_hash = XXH3_64bits(&mem[(size_t)addr], (size_t)size);
+    *out_bits = (uint32_t)((int)tex0->PSM | ((int)tex0->TW << 6) |
+                           ((int)tex0->TH << 10));
+
+    int clut_addr = 0;
+    int clut_size = 0;
+    if (GetClutRegion(tex0, &clut_addr, &clut_size))
+    {
+        const bool pal256 = tex0->PSM == PSMT8 || tex0->PSM == PSMT8H;
+        const int count = pal256 ? 256 : 16;
+        int start = clut_addr;
+        if (!pal256 && tex0->CSM != 0)
+        {
+            /* CSM2: CSA picks one 16-entry window of the 256-entry CLUT. */
+            int window = (int)tex0->CSA;
+            if (window > 15) window = 15;
+            start += window * 16 * 4;
+        }
+        const int bytes = count * 4;
+        if ((size_t)start + (size_t)bytes <= mem.size())
+        {
+            *out_clut_hash = XXH3_64bits(&mem[(size_t)start], (size_t)bytes);
+        }
+    }
+    return 1;
 }
 
 void ReiPan_GsResetFrameMetrics(void)
