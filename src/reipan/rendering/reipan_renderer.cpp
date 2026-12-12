@@ -14624,6 +14624,8 @@ void ReiPan_RendererBeginFrame(void)
     {
         return;
     }
+    /* Idempotent: index the replacement pack once the install layout is known. */
+    ReiPanHdPack::Init();
 
     /*
      * Latch the camera the last logical frame ended on, before the game

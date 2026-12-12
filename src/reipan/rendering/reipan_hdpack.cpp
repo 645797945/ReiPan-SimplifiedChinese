@@ -70,13 +70,21 @@ void Init()
     }
     else
     {
+        /* ReiPan_PathResolveAsset() opens the path with SDL_IOFromFile(), so
+         * it only ever succeeds for files -- asking it for the textures
+         * directory returns 0.  Locate the assets root through a shipped
+         * resource instead, then walk up from it. */
         char base[4096];
-        if (!ReiPan_PathResolveAsset("resources/textures", base, sizeof(base)))
+        if (!ReiPan_PathResolveAsset("resources/gamecontrollerdb.txt",
+                                     base, sizeof(base)))
         {
+            SDL_Log("ReiPan: hdpack probe: cannot locate the assets root");
             return;
         }
+        const std::filesystem::path assets =
+            std::filesystem::u8path(base).parent_path().parent_path();
         const char *serial = std::getenv("REIPAN_HDPACK_SERIAL");
-        dir = std::filesystem::u8path(base)
+        dir = assets / "resources" / "textures"
             / ((serial != nullptr && *serial != '\0') ? serial : "SLPS-25544")
             / "replacements";
     }
@@ -139,7 +147,7 @@ void Probe(sceGsTex0 *tex0)
     }
     if (g_tex_hashes.count(flat) != 0) ++g_flat_tex_hits;
     if (g_full_keys.count(flat_key) != 0) ++g_flat_full_hits;
-    if (g_probes % 512 == 0) Report();
+    if (g_probes % 128 == 0) Report();
 }
 
 void Shutdown()
