@@ -18,6 +18,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace ReiPanHdPack
@@ -27,17 +28,28 @@ namespace
 /* g_texture_cache never evicts, so cap the RGBA8 data we hand to it. */
 constexpr size_t kMaxResidentBytes = 1536ull * 1024ull * 1024ull;
 
+struct Candidate
+{
+    std::string clut; /* verbatim hex as it appears in the filename */
+    std::string bits;
+    std::string path;
+};
+
 std::unordered_map<std::string, std::string> g_files; /* key stem -> file path */
+std::unordered_map<std::string, std::vector<Candidate>> g_by_tex;
 std::unordered_set<std::string> g_tex_hashes;
 std::unordered_set<std::string> g_unique_hits;
 bool g_ready = false;
 bool g_load_enabled = true;
+bool g_loose = true;
 size_t g_resident_bytes = 0;
 unsigned long long g_probes = 0;
 unsigned long long g_tex_hits = 0;
 unsigned long long g_full_hits = 0;
 unsigned long long g_flat_tex_hits = 0;
-unsigned long long g_flat_full_hits = 0;
+unsigned long long g_exact_hits = 0;
+unsigned long long g_unique_fallbacks = 0;
+unsigned long long g_loose_fallbacks = 0;
 unsigned long long g_loads = 0;
 unsigned long long g_load_failures = 0;
 int g_logged = 0;
@@ -62,21 +74,52 @@ std::string Hex32(uint32_t v)
     return std::string(buf);
 }
 
-std::string MakeKey(const std::string &tex_hash, uint64_t clut, uint32_t bits)
+/* PCSX2 dumps hashes with "%" PRIx64, so leading zeroes are NOT printed.
+ * Index the padded and unpadded spellings of every computed hash. */
+std::vector<std::string> Forms(uint64_t v)
 {
-    return clut != 0
-        ? tex_hash + "-" + Hex64(clut) + "-" + Hex32(bits)
-        : tex_hash + "-" + Hex32(bits);
+    char a[32], b[32];
+    std::snprintf(a, sizeof(a), "%016llx", (unsigned long long)v);
+    std::snprintf(b, sizeof(b), "%llx", (unsigned long long)v);
+    std::vector<std::string> r;
+    r.emplace_back(a);
+    if (std::strcmp(a, b) != 0) r.emplace_back(b);
+    return r;
+}
+
+std::vector<std::string> Split(const std::string &s, char sep)
+{
+    std::vector<std::string> out;
+    size_t start = 0;
+    for (;;)
+    {
+        const size_t dash = s.find(sep, start);
+        if (dash == std::string::npos)
+        {
+            out.push_back(s.substr(start));
+            break;
+        }
+        out.push_back(s.substr(start, dash - start));
+        start = dash + 1;
+    }
+    return out;
+}
+
+std::string Key(const std::string &tex, const std::string &clut, uint32_t bits)
+{
+    return clut.empty() ? tex + "-" + Hex32(bits)
+                        : tex + "-" + clut + "-" + Hex32(bits);
 }
 
 void Report()
 {
-    SDL_Log("ReiPan: hdpack: %llu cold textures | block-hash %llu tex hits, "
-            "%llu full hits (%llu unique) | flat %llu/%llu | loaded %llu, "
-            "failed %llu, %.0f MiB resident",
+    SDL_Log("ReiPan: hdpack: %llu cold | block %llu tex hits, %llu full "
+            "(exact %llu, unique %llu, loose %llu, %llu uniq keys) | "
+            "flat %llu tex hits | loaded %llu, failed %llu, %.0f MiB",
             g_probes, g_tex_hits, g_full_hits,
+            g_exact_hits, g_unique_fallbacks, g_loose_fallbacks,
             (unsigned long long)g_unique_hits.size(),
-            g_flat_tex_hits, g_flat_full_hits, g_loads, g_load_failures,
+            g_flat_tex_hits, g_loads, g_load_failures,
             (double)g_resident_bytes / (1024.0 * 1024.0));
 }
 
@@ -157,21 +200,107 @@ PackKey GetKey(sceGsTex0 *tex0)
     return k;
 }
 
-/* Return the first pack filename matching any of the CLUT orderings. */
+/* variant encoding: >= 0 = exact CLUT variant (+100 when the flat hash was
+ * used); -2/-102 = unique-bits fallback; -3/-103 = first-of-several. */
 std::string FindFile(const PackKey &k, int *variant)
 {
-    const std::string t = Hex64(k.tex);
-    for (int i = 0; i < REIPAN_PACK_CLUT_VARIANTS; i++)
+    if (variant != nullptr) *variant = -99;
+    const uint64_t texvalues[2] = {k.tex, k.flat};
+    const std::string bits_str = Hex32(k.bits);
+
+    /* Pass 1: exact filename match against every hash spelling / CLUT order. */
+    for (int hi = 0; hi < 2; hi++)
     {
-        const std::string key = MakeKey(t, k.clut[i], k.bits);
-        auto it = g_files.find(key);
-        if (it != g_files.end())
+        if (texvalues[hi] == 0) continue;
+        for (const auto &t : Forms(texvalues[hi]))
         {
-            if (variant != nullptr) *variant = i;
-            return it->second;
+            for (int i = 0; i < REIPAN_PACK_CLUT_VARIANTS; i++)
+            {
+                if (k.clut[i] == 0)
+                {
+                    auto it = g_files.find(Key(t, std::string(), k.bits));
+                    if (it != g_files.end())
+                    {
+                        if (variant != nullptr) *variant = i + 100 * hi;
+                        return it->second;
+                    }
+                    continue;
+                }
+                for (const auto &c : Forms(k.clut[i]))
+                {
+                    auto it = g_files.find(Key(t, c, k.bits));
+                    if (it != g_files.end())
+                    {
+                        if (variant != nullptr) *variant = i + 100 * hi;
+                        return it->second;
+                    }
+                }
+            }
+        }
+    }
+
+    /* Pass 2: the texture hash is authoritative.  If the pack contains only
+     * one file with this tex hash + bits, the palette segment carries no
+     * information -- that file is the replacement regardless of CLUT hash. */
+    for (int hi = 0; hi < 2; hi++)
+    {
+        if (texvalues[hi] == 0) continue;
+        for (const auto &t : Forms(texvalues[hi]))
+        {
+            auto it = g_by_tex.find(t);
+            if (it == g_by_tex.end()) continue;
+            const Candidate *match = nullptr;
+            int count = 0;
+            for (const auto &c : it->second)
+            {
+                if (c.bits != bits_str) continue;
+                ++count;
+                if (match == nullptr) match = &c;
+            }
+            if (count == 1)
+            {
+                if (variant != nullptr) *variant = -2 - 100 * hi;
+                return match->path;
+            }
+            if (count > 1 && g_loose)
+            {
+                if (variant != nullptr) *variant = -3 - 100 * hi;
+                return match->path;
+            }
         }
     }
     return std::string();
+}
+
+void Diagnose(const PackKey &k, const std::string &t)
+{
+    if (g_logged >= 8) return;
+    ++g_logged;
+    std::string want;
+    auto it = g_by_tex.find(t);
+    if (it == g_by_tex.end())
+    {
+        for (const auto &f : Forms(k.flat))
+        {
+            auto alt = g_by_tex.find(f);
+            if (alt != g_by_tex.end()) { it = alt; break; }
+        }
+    }
+    if (it != g_by_tex.end())
+    {
+        int n = 0;
+        for (const auto &c : it->second)
+        {
+            if (n >= 4) break;
+            want += (n == 0 ? "" : ",") + c.clut;
+            ++n;
+        }
+    }
+    SDL_Log("ReiPan: hdpack: diag tex=%s flat=%s bits=%08x "
+            "clut4=%s clut7=%s clut8=%s want=[%s]",
+            t.c_str(), Hex64(k.flat).c_str(), k.bits,
+            Hex64(k.clut[4]).c_str(), Hex64(k.clut[7]).c_str(),
+            Hex64(k.clut[8]).c_str(), want.c_str());
 }
 }
 
@@ -182,6 +311,8 @@ void Init()
 
     const char *off = std::getenv("REIPAN_HDPACK");
     if (off != nullptr && off[0] == '0') g_load_enabled = false;
+    const char *loose = std::getenv("REIPAN_HDPACK_LOOSE");
+    if (loose != nullptr && loose[0] == '0') g_loose = false;
 
     std::filesystem::path dir;
     const char *override_dir = std::getenv("REIPAN_HDPACK_DIR");
@@ -225,16 +356,20 @@ void Init()
         }
         const std::string stem = PathStr(entry.path().stem());
         g_files.emplace(stem, PathStr(entry.path()));
-        const auto dash = stem.find('-');
-        if (dash != std::string::npos)
-        {
-            g_tex_hashes.insert(stem.substr(0, dash));
-        }
+        const std::vector<std::string> parts = Split(stem, '-');
+        if (parts.size() < 2) continue;
+        g_tex_hashes.insert(parts[0]);
+        Candidate c;
+        c.bits = parts.back();
+        c.clut = parts.size() >= 3 ? parts[1] : std::string();
+        c.path = PathStr(entry.path());
+        g_by_tex[parts[0]].push_back(std::move(c));
     }
 
-    SDL_Log("ReiPan: hdpack: indexed %zu dds files from %s (loading %s)",
+    SDL_Log("ReiPan: hdpack: indexed %zu dds files from %s "
+            "(loading %s, loose %s)",
             g_files.size(), PathStr(dir).c_str(),
-            g_load_enabled ? "on" : "off");
+            g_load_enabled ? "on" : "off", g_loose ? "on" : "off");
 }
 
 void Probe(sceGsTex0 *tex0)
@@ -246,25 +381,31 @@ void Probe(sceGsTex0 *tex0)
     if (!k.valid) return;
 
     const std::string t = Hex64(k.tex);
-    const std::string flat = Hex64(k.flat);
     ++g_probes;
-    if (k.tex != 0 && g_tex_hashes.count(t) != 0) ++g_tex_hits;
-    if (g_tex_hashes.count(flat) != 0) ++g_flat_tex_hits;
+    const bool tex_hit = k.tex != 0 && g_tex_hashes.count(t) != 0;
+    if (tex_hit) ++g_tex_hits;
 
-    int variant = -1;
+    bool flat_hit = false;
+    for (const auto &f : Forms(k.flat))
+    {
+        if (g_tex_hashes.count(f) != 0) { flat_hit = true; break; }
+    }
+    if (flat_hit) ++g_flat_tex_hits;
+
+    int variant = -99;
     const std::string file = FindFile(k, &variant);
     if (!file.empty())
     {
         ++g_full_hits;
-        g_unique_hits.insert(MakeKey(t, k.clut[variant], k.bits));
+        g_unique_hits.insert(PathStr(std::filesystem::u8path(file).filename()));
+        if (variant >= 0) ++g_exact_hits;
+        else if (variant == -2 || variant == -102) ++g_unique_fallbacks;
+        else ++g_loose_fallbacks;
+        if (variant < 0) Diagnose(k, t);
     }
-    for (int i = 0; i < REIPAN_PACK_CLUT_VARIANTS; i++)
+    else if (tex_hit || flat_hit)
     {
-        if (g_files.count(MakeKey(flat, k.clut[i], k.bits)) != 0)
-        {
-            ++g_flat_full_hits;
-            break;
-        }
+        Diagnose(k, t);
     }
     if (g_probes % 128 == 0) Report();
 }
@@ -276,9 +417,9 @@ bool Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
     if (!g_load_enabled || g_files.empty() || tex0 == nullptr) return false;
 
     const PackKey k = GetKey(tex0);
-    if (!k.valid || k.tex == 0) return false;
+    if (!k.valid) return false;
 
-    int variant = -1;
+    int variant = -99;
     const std::string file = FindFile(k, &variant);
     if (file.empty()) return false;
 
@@ -309,7 +450,7 @@ bool Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
     if (g_logged < 20)
     {
         ++g_logged;
-        SDL_Log("ReiPan: hdpack: replaced %dx%d with %s (clut variant %d)",
+        SDL_Log("ReiPan: hdpack: replaced %dx%d with %s (variant %d)",
                 width, height, file.c_str(), variant);
     }
     return true;

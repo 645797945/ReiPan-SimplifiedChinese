@@ -37,7 +37,7 @@ uint64_t ReiPan_GetTextureHash(sceGsTex0 *tex0);
  * out_clut_hashes must point at REIPAN_PACK_CLUT_VARIANTS uint64_t values:
  * several plausible orderings of the GS CLUT are hashed, because PCSX2's
  * GSClut swizzle (CSM1/CSM2 + CSA) needs to be matched exactly. */
-#define REIPAN_PACK_CLUT_VARIANTS 4
+#define REIPAN_PACK_CLUT_VARIANTS 10
 int ReiPan_GsGetTexturePackKey(sceGsTex0 *tex0, uint64_t *out_tex_hash,
                                uint64_t *out_tex_hash_flat,
                                uint64_t *out_clut_hashes, uint32_t *out_bits);

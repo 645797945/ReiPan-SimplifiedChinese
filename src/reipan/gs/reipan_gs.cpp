@@ -1825,6 +1825,59 @@ static void Pcsx2ClutHashes(sceGsTex0 *tex0, uint64_t *out)
     {
         out[3] = XXH3_64bits(&mem[(size_t)base], (size_t)bytes);
     }
+
+    /* Variants 4..9 reproduce PCSX2 GSClut's CSM1 storage order.  Its
+     * m_buff32 is a 256-entry u32 palette rebuilt from four consecutive GS
+     * blocks at CBP using GSTables.cpp's clutTableT32I8 / clutTableT32I4:
+     *   entry[16*j+k] = src[kRowStart[j] + kCol[k]]
+     * where src is the linear u32 stream starting at byte CBP*256. */
+    static const int kRowStart[16] =
+        {0, 64, 16, 80, 32, 96, 48, 112,
+         128, 192, 144, 208, 160, 224, 176, 240};
+    static const int kCol[16] =
+        {0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15};
+
+    const size_t clut_base = (size_t)tex0->CBP * 256u;
+    uint32_t csm[256] = {0};
+    if (clut_base + 1024u <= mem.size())
+    {
+        for (int j = 0; j < 16; j++)
+        {
+            for (int k = 0; k < 16; k++)
+            {
+                const size_t off =
+                    clut_base + 4u * (size_t)(kRowStart[j] + kCol[k]);
+                uint32_t v = 0;
+                std::memcpy(&v, &mem[off], 4);
+                csm[16 * j + k] = v;
+            }
+        }
+        out[4] = XXH3_64bits(csm, 1024u);
+
+        /* CSA offsets the palette in index space (ReadCLUT_T32_I8). */
+        const int shift = ((int)tex0->CSA & 15) << 4;
+        if (shift != 0)
+        {
+            uint32_t shifted[256];
+            for (int i = 0; i < 256; i++) shifted[i] = csm[(i + shift) & 255];
+            out[5] = XXH3_64bits(shifted, 1024u);
+        }
+
+        /* A few packs were dumped with a straight linear CLUT order. */
+        out[6] = XXH3_64bits(&mem[clut_base], 1024u);
+
+        /* 16-colour palettes (PSMT4 family) hash only 64 bytes; CSM2
+         * selects one of the sixteen 16-entry CSA windows. */
+        out[7] = XXH3_64bits(csm, 64u);
+        const int win = ((int)tex0->CSA & 15) * 16;
+        out[8] = XXH3_64bits(csm + win, 64u);
+
+        /* Same as variant 4 but with the CLUT alpha byte forced opaque,
+         * matching a pack dumped with AEM/TEXA normalisation. */
+        uint32_t opaque[256];
+        for (int i = 0; i < 256; i++) opaque[i] = csm[i] | 0xff000000u;
+        out[9] = XXH3_64bits(opaque, 1024u);
+    }
 }
 
 extern "C" int ReiPan_GsGetTexturePackKey(sceGsTex0 *tex0,
