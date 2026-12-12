@@ -1757,21 +1757,91 @@ static uint64_t Pcsx2TextureHash(sceGsTex0 *tex0)
     return XXH3_64bits_digest(&st);
 }
 
+/* PCSX2 hashes the u32 palette buffer produced by GSClut::Read32(), whose
+ * order comes from the GS CLUT swizzle (ReadCLUT_T32_I4 / _I8) and the CSA
+ * window for CSM2.  Reproducing that exactly needs the same reordering, so
+ * hash a few plausible orderings and let the pack's filenames decide. */
+static void Pcsx2ClutHashes(sceGsTex0 *tex0, uint64_t *out)
+{
+    for (int i = 0; i < REIPAN_PACK_CLUT_VARIANTS; i++) out[i] = 0;
+
+    int clut_addr = 0, clut_size = 0;
+    if (!GetClutRegion(tex0, &clut_addr, &clut_size)) return;
+
+    const int psm = (int)tex0->PSM;
+    const int count = (psm == PSMT8 || psm == PSMT8H) ? 256 : 16;
+    const int bytes = count * 4;
+    auto &mem = ReiPan::GS::gsHelper.mem_;
+    const int cw = GetTex0BufferWidth(tex0);
+
+    /* Variant 0: the raw GS memory span covering the CLUT. */
+    if (clut_addr >= 0 && (size_t)clut_addr + (size_t)bytes <= mem.size())
+    {
+        out[0] = XXH3_64bits(&mem[(size_t)clut_addr], (size_t)bytes);
+    }
+
+    auto read = [&](int x, int y) -> uint32_t
+    {
+        const int a = GetPixelAddressPSMCT32((int)tex0->CBP, cw, x, y);
+        if (a < 0 || (size_t)a + 4 > mem.size()) return 0;
+        uint32_t v = 0;
+        std::memcpy(&v, &mem[(size_t)a], 4);
+        return v;
+    };
+
+    uint32_t lut[256];
+    const int csa = (int)tex0->CSA;
+    const int x0 = (csa & 1) << 3;
+    const int y0 = csa & 0x0e;
+
+    /* Variant 1: linear palette order; for 16 entries the CSM2 8x2 window. */
+    for (int i = 0; i < count; i++)
+    {
+        lut[i] = (count == 256) ? read(i & 0xf, i >> 4)
+                                : read(x0 + (i & 7), y0 + (i >> 3));
+    }
+    out[1] = XXH3_64bits(lut, (size_t)bytes);
+
+    /* Variant 2: the same window, column-major instead of row-major. */
+    if (count == 16)
+    {
+        for (int i = 0; i < 16; i++) lut[i] = read(x0 + (i >> 1), y0 + (i & 1));
+    }
+    else
+    {
+        /* CSM1 with a CSA offset applied in palette-index space. */
+        const int shift = (csa & 15) << 4;
+        for (int i = 0; i < 256; i++)
+        {
+            const int j = (i + shift) & 0xff;
+            lut[i] = read(j & 0xf, j >> 4);
+        }
+    }
+    out[2] = XXH3_64bits(lut, (size_t)bytes);
+
+    /* Variant 3: flat bytes from the CLUT's (0,0) pixel address. */
+    const int base = GetPixelAddressPSMCT32((int)tex0->CBP, cw, 0, 0);
+    if (base >= 0 && (size_t)base + (size_t)bytes <= mem.size())
+    {
+        out[3] = XXH3_64bits(&mem[(size_t)base], (size_t)bytes);
+    }
+}
+
 extern "C" int ReiPan_GsGetTexturePackKey(sceGsTex0 *tex0,
                                           uint64_t *out_tex_hash,
                                           uint64_t *out_tex_hash_flat,
-                                          uint64_t *out_clut_hash,
+                                          uint64_t *out_clut_hashes,
                                           uint32_t *out_bits)
 {
     if (tex0 == nullptr || out_tex_hash == nullptr ||
-        out_tex_hash_flat == nullptr || out_clut_hash == nullptr ||
+        out_tex_hash_flat == nullptr || out_clut_hashes == nullptr ||
         out_bits == nullptr)
     {
         return 0;
     }
     *out_tex_hash = 0;
     *out_tex_hash_flat = 0;
-    *out_clut_hash = 0;
+    for (int i = 0; i < REIPAN_PACK_CLUT_VARIANTS; i++) out_clut_hashes[i] = 0;
     *out_bits = 0;
 
     if (!g_first_upload_done) return 0;
@@ -1792,26 +1862,7 @@ extern "C" int ReiPan_GsGetTexturePackKey(sceGsTex0 *tex0,
     *out_bits = (uint32_t)((int)tex0->PSM | ((int)tex0->TW << 6) |
                            ((int)tex0->TH << 10));
 
-    int clut_addr = 0;
-    int clut_size = 0;
-    if (GetClutRegion(tex0, &clut_addr, &clut_size))
-    {
-        const bool pal256 = tex0->PSM == PSMT8 || tex0->PSM == PSMT8H;
-        const int count = pal256 ? 256 : 16;
-        int start = clut_addr;
-        if (!pal256 && tex0->CSM != 0)
-        {
-            /* CSM2: CSA picks one 16-entry window of the 256-entry CLUT. */
-            int window = (int)tex0->CSA;
-            if (window > 15) window = 15;
-            start += window * 16 * 4;
-        }
-        const int bytes = count * 4;
-        if ((size_t)start + (size_t)bytes <= mem.size())
-        {
-            *out_clut_hash = XXH3_64bits(&mem[(size_t)start], (size_t)bytes);
-        }
-    }
+    Pcsx2ClutHashes(tex0, out_clut_hashes);
     return 1;
 }
 

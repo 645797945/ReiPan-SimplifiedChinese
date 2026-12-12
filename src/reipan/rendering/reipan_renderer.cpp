@@ -10947,8 +10947,38 @@ TextureEntry *GetTexture(const sceGsTex0 *tex0, bool raw_alpha)
 
     /* The content hash above already covers the source texels and CLUT.  Asking
      * the decoder for it again doubled the hashing cost of every cold miss. */
-    /* Probe-only pass: does this cold texture have a PCSX2-style replacement? */
+    /* HD pack: if an upscaled replacement exists, upload it instead of the
+     * GS decode.  Keep the entry's width/height at the original TEX0 size --
+     * QueueQuad divides PS2-pixel UVs by those, and GPU sampling normalises
+     * them, so the larger image covers the same UV range automatically. */
     ReiPanHdPack::Probe((sceGsTex0 *)tex0);
+    if (!raw_alpha)
+    {
+        std::vector<unsigned char> hd_rgba;
+        int hd_w = 0;
+        int hd_h = 0;
+        if (ReiPanHdPack::Load((sceGsTex0 *)tex0, hd_rgba, hd_w, hd_h))
+        {
+            SDL_GPUTexture *hd_texture =
+                CreateTexture(hd_w, hd_h, hd_rgba.data());
+            if (hd_texture != nullptr)
+            {
+                TextureEntry entry{hd_texture, 1 << tex0->TW,
+                                   1 << tex0->TH, hash, true};
+                auto inserted = g_texture_cache.emplace(hash, entry);
+                if (!inserted.second)
+                {
+                    SDL_ReleaseGPUTexture(g_device, hd_texture);
+                }
+                else
+                {
+                    RegisterTex0CacheEntry(tex0_value, tex0,
+                                           &inserted.first->second);
+                }
+                return &inserted.first->second;
+            }
+        }
+    }
 
     auto *texels = raw_alpha ? ReiPan_GsDownloadTextureRawAlpha((sceGsTex0 *)tex0)
                              : ReiPan_GsDownloadTexture((sceGsTex0 *)tex0, nullptr);
