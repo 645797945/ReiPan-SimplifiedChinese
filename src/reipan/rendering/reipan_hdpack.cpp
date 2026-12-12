@@ -249,23 +249,38 @@ std::string FindFile(const PackKey &k, int *variant)
         {
             auto it = g_by_tex.find(t);
             if (it == g_by_tex.end()) continue;
+            /* Every file sharing a tex hash in this pack also shares the same
+             * bits field, so an off-by-a-bit bits value on our side must not
+             * disqualify an otherwise unambiguous match.  Prefer a bits
+             * match, then fall back to the sole candidate overall. */
             const Candidate *match = nullptr;
+            const Candidate *bits_match = nullptr;
             int count = 0;
+            int bits_count = 0;
             for (const auto &c : it->second)
             {
-                if (c.bits != bits_str) continue;
                 ++count;
                 if (match == nullptr) match = &c;
+                if (c.bits == bits_str)
+                {
+                    ++bits_count;
+                    if (bits_match == nullptr) bits_match = &c;
+                }
+            }
+            if (bits_count == 1)
+            {
+                if (variant != nullptr) *variant = -2 - 100 * hi;
+                return bits_match->path;
             }
             if (count == 1)
             {
-                if (variant != nullptr) *variant = -2 - 100 * hi;
+                if (variant != nullptr) *variant = -4 - 100 * hi;
                 return match->path;
             }
-            if (count > 1 && g_loose)
+            if (g_loose)
             {
                 if (variant != nullptr) *variant = -3 - 100 * hi;
-                return match->path;
+                return (bits_match != nullptr ? bits_match : match)->path;
             }
         }
     }
@@ -286,6 +301,7 @@ void Diagnose(const PackKey &k, const std::string &t)
             if (alt != g_by_tex.end()) { it = alt; break; }
         }
     }
+    std::string want_bits = "-";
     if (it != g_by_tex.end())
     {
         int n = 0;
@@ -293,12 +309,13 @@ void Diagnose(const PackKey &k, const std::string &t)
         {
             if (n >= 4) break;
             want += (n == 0 ? "" : ",") + c.clut;
+            if (n == 0) want_bits = c.bits;
             ++n;
         }
     }
     SDL_Log("ReiPan: hdpack: diag tex=%s flat=%s bits=%08x "
-            "clut4=%s clut7=%s clut8=%s want=[%s]",
-            t.c_str(), Hex64(k.flat).c_str(), k.bits,
+            "wantbits=%s clut4=%s clut7=%s clut8=%s want=[%s]",
+            t.c_str(), Hex64(k.flat).c_str(), k.bits, want_bits.c_str(),
             Hex64(k.clut[4]).c_str(), Hex64(k.clut[7]).c_str(),
             Hex64(k.clut[8]).c_str(), want.c_str());
 }
@@ -399,7 +416,8 @@ void Probe(sceGsTex0 *tex0)
         ++g_full_hits;
         g_unique_hits.insert(PathStr(std::filesystem::u8path(file).filename()));
         if (variant >= 0) ++g_exact_hits;
-        else if (variant == -2 || variant == -102) ++g_unique_fallbacks;
+        else if (variant == -2 || variant == -102 ||
+                 variant == -4 || variant == -104) ++g_unique_fallbacks;
         else ++g_loose_fallbacks;
         if (variant < 0) Diagnose(k, t);
     }
