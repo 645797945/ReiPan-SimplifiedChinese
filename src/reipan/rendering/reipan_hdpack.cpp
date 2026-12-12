@@ -54,6 +54,8 @@ std::unordered_set<std::string> g_unique_hits;
 bool g_ready = false;
 bool g_load_enabled = true;
 bool g_loose = true;
+bool g_normalize_alpha = true;
+unsigned long long g_alpha_pixels = 0;
 size_t g_resident_bytes = 0;
 unsigned long long g_probes = 0;
 unsigned long long g_tex_hits = 0;
@@ -130,11 +132,12 @@ void Report()
     SDL_Log("ReiPan: hdpack: %llu cold | block %llu tex hits, %llu full "
             "(exact %llu, unique %llu, loose %llu, %llu uniq keys) | "
             "flat %llu tex hits | loaded %llu, failed %llu, skipped-cap %llu, "
-            "%.0f/%.0f MiB",
+            "alpha-fixed %llu px, %.0f/%.0f MiB",
             g_probes, g_tex_hits, g_full_hits,
             g_exact_hits, g_unique_fallbacks, g_loose_fallbacks,
             (unsigned long long)g_unique_hits.size(),
             g_flat_tex_hits, g_loads, g_load_failures, g_skipped_cap,
+            g_alpha_pixels,
             (double)g_resident_bytes / (1024.0 * 1024.0),
             (double)ResidentCap() / (1024.0 * 1024.0));
 }
@@ -346,6 +349,8 @@ void Init()
     if (off != nullptr && off[0] == '0') g_load_enabled = false;
     const char *loose = std::getenv("REIPAN_HDPACK_LOOSE");
     if (loose != nullptr && loose[0] == '0') g_loose = false;
+    const char *alpha = std::getenv("REIPAN_HDPACK_ALPHA");
+    if (alpha != nullptr && alpha[0] == '0') g_normalize_alpha = false;
 
     std::filesystem::path dir;
     const char *override_dir = std::getenv("REIPAN_HDPACK_DIR");
@@ -400,9 +405,10 @@ void Init()
     }
 
     SDL_Log("ReiPan: hdpack: indexed %zu dds files from %s "
-            "(loading %s, loose %s, cap %llu MiB)",
+            "(loading %s, loose %s, alpha %s, cap %llu MiB)",
             g_files.size(), PathStr(dir).c_str(),
             g_load_enabled ? "on" : "off", g_loose ? "on" : "off",
+            g_normalize_alpha ? "normalize" : "raw",
             (unsigned long long)(ResidentCap() / (1024ull * 1024ull)));
 }
 
@@ -484,6 +490,30 @@ bool Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
             SDL_Log("ReiPan: hdpack: decode failed for %s", file.c_str());
         }
         return false;
+    }
+
+    /* PCSX2 dumps keep alpha in GS terms: 0x80 is opaque, 0..0x7f partial,
+     * 0x81..0xff over-bright.  ReiPan_GsDownloadTexture() applies
+     * AdjustPS2Alpha() after its own decode (TCC=RGB is forced to 0xff).
+     * Replacements must do exactly the same, otherwise every 0x80-alpha
+     * surface -- cupboards, walls, furniture -- renders 50% transparent.
+     * raw_alpha draws are never replaced by this layer, so only the normal
+     * path applies here. */
+    if (g_normalize_alpha)
+    {
+        const bool rgb_only = tex0->TCC == 0;
+        for (size_t i = 3; i < rgba.size(); i += 4)
+        {
+            const unsigned char a = rgba[i];
+            const unsigned char fixed =
+                rgb_only ? 0xff
+                         : (a <= 127 ? (unsigned char)(a << 1) : 0xff);
+            if (fixed != a)
+            {
+                rgba[i] = fixed;
+                ++g_alpha_pixels;
+            }
+        }
     }
 
     g_resident_bytes += rgba.size();
