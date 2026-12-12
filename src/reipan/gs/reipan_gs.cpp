@@ -1701,17 +1701,76 @@ uint64_t ReiPan_GetTextureHash(sceGsTex0 *tex0)
  *   bits      = PSM | TW << 6 | TH << 10.
  * The pack's filenames are %016llx-%016llx-%08x.dds (or %016llx-%08x.dds
  * for direct-colour textures).  Probe-only for now: no texture is replaced. */
+/* PCSX2 GSTextureCache::HashCacheKey::Create() does not hash one flat span of
+ * GS memory.  HashTextureLevel() feeds 256-byte GS blocks into an XXH3 stream
+ * in swizzled block order (bnMulti: x fastest, then y), or -- for small
+ * textures and formats with a non-full fmsk -- hashes an unswizzled, expanded
+ * copy instead.  Reproduce the block branch here; it covers PSMT8 and PSMT4,
+ * which is the bulk of any HD pack.  The swizzle address helpers above are the
+ * same tables PCSX2 uses, so masking a pixel address to 256 bytes gives the
+ * block that mem.BlockPtr(bn.value()) would return. */
+static int PackBlockParams(int psm, int *bsx, int *bsy, uint32_t *fmsk,
+                           int *kind)
+{
+    switch ((ReiPan::GS::PixelStorageFormat)psm)
+    {
+        case PSMT8:    *bsx = 16; *bsy = 16; *fmsk = 0xffffffffu; *kind = 8; return 1;
+        case PSMT8H:   *bsx = 16; *bsy = 16; *fmsk = 0xff000000u; *kind = 8; return 1;
+        case PSMT4:    *bsx = 32; *bsy = 16; *fmsk = 0xffffffffu; *kind = 4; return 1;
+        case PSMT4HL:  *bsx = 32; *bsy = 16; *fmsk = 0x0f000000u; *kind = 4; return 1;
+        case PSMT4HH:  *bsx = 32; *bsy = 16; *fmsk = 0xf0000000u; *kind = 4; return 1;
+        default: return 0;
+    }
+}
+
+static uint64_t Pcsx2TextureHash(sceGsTex0 *tex0)
+{
+    int bsx = 0, bsy = 0, kind = 0;
+    uint32_t fmsk = 0;
+    if (!PackBlockParams((int)tex0->PSM, &bsx, &bsy, &fmsk, &kind)) return 0;
+
+    const int tw = 1 << tex0->TW;
+    const int th = 1 << tex0->TH;
+    /* The expanded branch needs PCSX2's readTexture / TEXA handling.  Leave it
+     * unhashed for now rather than feeding a wrong byte stream into XXH3. */
+    if (tw < bsx || th < bsy || fmsk != 0xffffffffu) return 0;
+
+    const int bw = ((tw + bsx - 1) / bsx) * bsx;
+    const int bh = ((th + bsy - 1) / bsy) * bsy;
+    const int buf_width = GetTex0BufferWidth(tex0);
+    auto &mem = ReiPan::GS::gsHelper.mem_;
+
+    XXH3_state_t st;
+    XXH3_64bits_reset(&st);
+    for (int y = 0; y < bh; y += bsy)
+    {
+        for (int x = 0; x < bw; x += bsx)
+        {
+            const int addr = (kind == 8)
+                ? GetPixelAddressPSMT8((int)tex0->TBP0, buf_width, x, y)
+                : GetPixelAddressPSMT4((int)tex0->TBP0, buf_width, x, y);
+            const int block = addr & ~0xff;
+            if (block < 0 || (size_t)block + 256 > mem.size()) return 0;
+            XXH3_64bits_update(&st, &mem[(size_t)block], 256);
+        }
+    }
+    return XXH3_64bits_digest(&st);
+}
+
 extern "C" int ReiPan_GsGetTexturePackKey(sceGsTex0 *tex0,
                                           uint64_t *out_tex_hash,
+                                          uint64_t *out_tex_hash_flat,
                                           uint64_t *out_clut_hash,
                                           uint32_t *out_bits)
 {
     if (tex0 == nullptr || out_tex_hash == nullptr ||
-        out_clut_hash == nullptr || out_bits == nullptr)
+        out_tex_hash_flat == nullptr || out_clut_hash == nullptr ||
+        out_bits == nullptr)
     {
         return 0;
     }
     *out_tex_hash = 0;
+    *out_tex_hash_flat = 0;
     *out_clut_hash = 0;
     *out_bits = 0;
 
@@ -1728,7 +1787,8 @@ extern "C" int ReiPan_GsGetTexturePackKey(sceGsTex0 *tex0,
         size = (int)(mem.size() - (size_t)addr);
     }
 
-    *out_tex_hash = XXH3_64bits(&mem[(size_t)addr], (size_t)size);
+    *out_tex_hash_flat = XXH3_64bits(&mem[(size_t)addr], (size_t)size);
+    *out_tex_hash = Pcsx2TextureHash(tex0);
     *out_bits = (uint32_t)((int)tex0->PSM | ((int)tex0->TW << 6) |
                            ((int)tex0->TH << 10));
 

@@ -32,7 +32,10 @@ unsigned char *ReiPan_GsDownloadTexture(sceGsTex0 *tex0, uint64_t *hash);
 unsigned char *ReiPan_GsDownloadTextureRawAlpha(sceGsTex0 *tex0);
 uint64_t ReiPan_GetTextureHash(sceGsTex0 *tex0);
 /* PCSX2 HD texture pack key, for the replacement-pack probe. */
+/* out_tex_hash follows PCSX2's GS-block XXH3 stream; out_tex_hash_flat is
+ * the naive flat-span hash, kept only as a control during key calibration. */
 int ReiPan_GsGetTexturePackKey(sceGsTex0 *tex0, uint64_t *out_tex_hash,
+                               uint64_t *out_tex_hash_flat,
                                uint64_t *out_clut_hash, uint32_t *out_bits);
 
 void ReiPan_GsResetFrameMetrics(void);

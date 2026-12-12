@@ -23,6 +23,8 @@ bool g_ready = false;
 unsigned long long g_probes = 0;
 unsigned long long g_tex_hits = 0;
 unsigned long long g_full_hits = 0;
+unsigned long long g_flat_tex_hits = 0;
+unsigned long long g_flat_full_hits = 0;
 
 std::string PathStr(const std::filesystem::path &p)
 {
@@ -46,10 +48,12 @@ std::string Hex32(uint32_t v)
 
 void Report()
 {
-    SDL_Log("ReiPan: hdpack probe: %llu cold textures, %llu tex-hash matches, "
-            "%llu full-key matches (%llu unique)",
+    SDL_Log("ReiPan: hdpack probe: %llu cold textures | PCSX2-block: %llu "
+            "tex-hash hits, %llu full-key hits (%llu unique) | flat control: "
+            "%llu tex-hash hits, %llu full-key hits",
             g_probes, g_tex_hits, g_full_hits,
-            (unsigned long long)g_unique_hits.size());
+            (unsigned long long)g_unique_hits.size(),
+            g_flat_tex_hits, g_flat_full_hits);
 }
 }
 
@@ -110,22 +114,31 @@ void Probe(sceGsTex0 *tex0)
     if (g_full_keys.empty() || tex0 == nullptr) return;
 
     uint64_t tex_hash = 0;
+    uint64_t flat_hash = 0;
     uint64_t clut_hash = 0;
     uint32_t bits = 0;
-    if (!ReiPan_GsGetTexturePackKey(tex0, &tex_hash, &clut_hash, &bits)) return;
+    if (!ReiPan_GsGetTexturePackKey(tex0, &tex_hash, &flat_hash,
+                                    &clut_hash, &bits)) return;
 
     const std::string t = Hex64(tex_hash);
+    const std::string flat = Hex64(flat_hash);
+    const std::string suffix = Hex32(bits);
     const std::string key = clut_hash != 0
-        ? t + "-" + Hex64(clut_hash) + "-" + Hex32(bits)
-        : t + "-" + Hex32(bits);
+        ? t + "-" + Hex64(clut_hash) + "-" + suffix
+        : t + "-" + suffix;
+    const std::string flat_key = clut_hash != 0
+        ? flat + "-" + Hex64(clut_hash) + "-" + suffix
+        : flat + "-" + suffix;
 
     ++g_probes;
-    if (g_tex_hashes.count(t) != 0) ++g_tex_hits;
+    if (tex_hash != 0 && g_tex_hashes.count(t) != 0) ++g_tex_hits;
     if (g_full_keys.count(key) != 0)
     {
         ++g_full_hits;
         g_unique_hits.insert(key);
     }
+    if (g_tex_hashes.count(flat) != 0) ++g_flat_tex_hits;
+    if (g_full_keys.count(flat_key) != 0) ++g_flat_full_hits;
     if (g_probes % 512 == 0) Report();
 }
 
