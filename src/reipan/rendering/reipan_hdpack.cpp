@@ -25,8 +25,20 @@ namespace ReiPanHdPack
 {
 namespace
 {
-/* g_texture_cache never evicts, so cap the RGBA8 data we hand to it. */
-constexpr size_t kMaxResidentBytes = 1536ull * 1024ull * 1024ull;
+/* g_texture_cache never evicts, so cap the RGBA8 data we hand to it.  The
+ * default (4 GiB) covers several hundred 4K replacements; raise it with
+ * REIPAN_HDPACK_CAP_MB on cards with more headroom. */
+size_t ResidentCap()
+{
+    size_t mb = 4096;
+    const char *env = std::getenv("REIPAN_HDPACK_CAP_MB");
+    if (env != nullptr && *env != '\0')
+    {
+        const unsigned long v = std::strtoul(env, nullptr, 10);
+        if (v >= 256 && v <= 16384) mb = (size_t)v;
+    }
+    return mb * 1024ull * 1024ull;
+}
 
 struct Candidate
 {
@@ -52,7 +64,9 @@ unsigned long long g_unique_fallbacks = 0;
 unsigned long long g_loose_fallbacks = 0;
 unsigned long long g_loads = 0;
 unsigned long long g_load_failures = 0;
-int g_logged = 0;
+int g_logged_replaced = 0;
+int g_logged_diag = 0;
+unsigned long long g_skipped_cap = 0;
 
 std::string PathStr(const std::filesystem::path &p)
 {
@@ -115,12 +129,14 @@ void Report()
 {
     SDL_Log("ReiPan: hdpack: %llu cold | block %llu tex hits, %llu full "
             "(exact %llu, unique %llu, loose %llu, %llu uniq keys) | "
-            "flat %llu tex hits | loaded %llu, failed %llu, %.0f MiB",
+            "flat %llu tex hits | loaded %llu, failed %llu, skipped-cap %llu, "
+            "%.0f/%.0f MiB",
             g_probes, g_tex_hits, g_full_hits,
             g_exact_hits, g_unique_fallbacks, g_loose_fallbacks,
             (unsigned long long)g_unique_hits.size(),
-            g_flat_tex_hits, g_loads, g_load_failures,
-            (double)g_resident_bytes / (1024.0 * 1024.0));
+            g_flat_tex_hits, g_loads, g_load_failures, g_skipped_cap,
+            (double)g_resident_bytes / (1024.0 * 1024.0),
+            (double)ResidentCap() / (1024.0 * 1024.0));
 }
 
 /* Only the base level is needed: the host renderer creates num_levels=1
@@ -289,8 +305,8 @@ std::string FindFile(const PackKey &k, int *variant)
 
 void Diagnose(const PackKey &k, const std::string &t)
 {
-    if (g_logged >= 8) return;
-    ++g_logged;
+    if (g_logged_diag >= 8) return;
+    ++g_logged_diag;
     std::string want;
     auto it = g_by_tex.find(t);
     if (it == g_by_tex.end())
@@ -384,9 +400,10 @@ void Init()
     }
 
     SDL_Log("ReiPan: hdpack: indexed %zu dds files from %s "
-            "(loading %s, loose %s)",
+            "(loading %s, loose %s, cap %llu MiB)",
             g_files.size(), PathStr(dir).c_str(),
-            g_load_enabled ? "on" : "off", g_loose ? "on" : "off");
+            g_load_enabled ? "on" : "off", g_loose ? "on" : "off",
+            (unsigned long long)(ResidentCap() / (1024ull * 1024ull)));
 }
 
 void Probe(sceGsTex0 *tex0)
@@ -441,11 +458,17 @@ bool Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
     const std::string file = FindFile(k, &variant);
     if (file.empty()) return false;
 
-    if (g_resident_bytes >= kMaxResidentBytes)
+    const size_t cap = ResidentCap();
+    /* Once the budget is mostly spent, reserve the remainder for exact key
+     * matches -- loose fallbacks pick one of several palettes and are the
+     * only ones that can look off-colour. */
+    const bool loose = (variant == -3 || variant == -103);
+    if (g_resident_bytes >= cap || (loose && g_resident_bytes > cap * 3u / 4u))
     {
-        if (g_logged < 20)
+        ++g_skipped_cap;
+        if (g_logged_replaced < 4)
         {
-            ++g_logged;
+            ++g_logged_replaced;
             SDL_Log("ReiPan: hdpack: resident cap reached, skipping %s",
                     file.c_str());
         }
@@ -455,9 +478,9 @@ bool Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
     if (!DecodeDds(file, rgba, width, height))
     {
         ++g_load_failures;
-        if (g_logged < 20)
+        if (g_logged_replaced < 20)
         {
-            ++g_logged;
+            ++g_logged_replaced;
             SDL_Log("ReiPan: hdpack: decode failed for %s", file.c_str());
         }
         return false;
@@ -465,9 +488,9 @@ bool Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
 
     g_resident_bytes += rgba.size();
     ++g_loads;
-    if (g_logged < 20)
+    if (g_logged_replaced < 20)
     {
-        ++g_logged;
+        ++g_logged_replaced;
         SDL_Log("ReiPan: hdpack: replaced %dx%d with %s (variant %d)",
                 width, height, file.c_str(), variant);
     }
