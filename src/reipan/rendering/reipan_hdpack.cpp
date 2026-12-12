@@ -26,11 +26,11 @@ namespace ReiPanHdPack
 namespace
 {
 /* g_texture_cache never evicts, so cap the RGBA8 data we hand to it.  The
- * default (4 GiB) covers several hundred 4K replacements; raise it with
- * REIPAN_HDPACK_CAP_MB on cards with more headroom. */
+ * default (12 GiB) covers a full play session on a 16 GiB card; lower it
+ * at launch with REIPAN_HDPACK_CAP_MB if the driver starts paging. */
 size_t ResidentCap()
 {
-    size_t mb = 4096;
+    size_t mb = 12288;
     const char *env = std::getenv("REIPAN_HDPACK_CAP_MB");
     if (env != nullptr && *env != '\0')
     {
@@ -53,10 +53,19 @@ std::unordered_set<std::string> g_tex_hashes;
 std::unordered_set<std::string> g_unique_hits;
 bool g_ready = false;
 bool g_load_enabled = true;
-bool g_loose = true;
+/* Off by default: when a tex hash has several CLUT candidates we cannot tell
+ * which palette the dump used, so picking one is both a budget sink and the
+ * only remaining source of a wrong texture.  Set REIPAN_HDPACK_LOOSE=1 to
+ * restore the old behaviour. */
+bool g_loose = false;
 /* 0 = raw GS alpha (bug reproduction), 1 = match the ROM's own decode
  * (default), 2 = force every replacement opaque, 3 = normalise only. */
 int g_alpha_mode = 1;
+/* One RGBA8 GPU texture per DDS, shared by every GS hash that maps to it.
+ * The renderer owns the handles; we only remember which files were uploaded
+ * so a second hit skips decode, budget and allocation entirely. */
+std::unordered_map<std::string, std::pair<int, int>> g_uploaded;
+unsigned long long g_dedup_hits = 0;
 unsigned long long g_alpha_pixels = 0;
 unsigned long long g_source_opaque_textures = 0;
 size_t g_resident_bytes = 0;
@@ -134,13 +143,14 @@ void Report()
 {
     SDL_Log("ReiPan: hdpack: %llu cold | block %llu tex hits, %llu full "
             "(exact %llu, unique %llu, loose %llu, %llu uniq keys) | "
-            "flat %llu tex hits | loaded %llu, failed %llu, skipped-cap %llu, "
-            "alpha-fixed %llu px, opaque-src %llu tex, %.0f/%.0f MiB",
+            "flat %llu tex hits | loaded %llu, reused %llu, failed %llu, "
+            "skipped-cap %llu, alpha-fixed %llu px, opaque-src %llu tex, "
+            "%.0f/%.0f MiB",
             g_probes, g_tex_hits, g_full_hits,
             g_exact_hits, g_unique_fallbacks, g_loose_fallbacks,
             (unsigned long long)g_unique_hits.size(),
-            g_flat_tex_hits, g_loads, g_load_failures, g_skipped_cap,
-            g_alpha_pixels, g_source_opaque_textures,
+            g_flat_tex_hits, g_loads, g_dedup_hits, g_load_failures,
+            g_skipped_cap, g_alpha_pixels, g_source_opaque_textures,
             (double)g_resident_bytes / (1024.0 * 1024.0),
             (double)ResidentCap() / (1024.0 * 1024.0));
 }
@@ -351,7 +361,7 @@ void Init()
     const char *off = std::getenv("REIPAN_HDPACK");
     if (off != nullptr && off[0] == '0') g_load_enabled = false;
     const char *loose = std::getenv("REIPAN_HDPACK_LOOSE");
-    if (loose != nullptr && loose[0] == '0') g_loose = false;
+    if (loose != nullptr && *loose != '\0') g_loose = (loose[0] != '0');
     const char *alpha = std::getenv("REIPAN_HDPACK_ALPHA");
     if (alpha != nullptr && *alpha != '\0')
     {
@@ -460,18 +470,32 @@ void Probe(sceGsTex0 *tex0)
     if (g_probes % 128 == 0) Report();
 }
 
-bool Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
-          int &width, int &height)
+LoadResult Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
+                int &width, int &height, std::string &out_file)
 {
     if (!g_ready) Init();
-    if (!g_load_enabled || g_files.empty() || tex0 == nullptr) return false;
+    if (!g_load_enabled || g_files.empty() || tex0 == nullptr)
+        return kNoReplacement;
 
     const PackKey k = GetKey(tex0);
-    if (!k.valid) return false;
+    if (!k.valid) return kNoReplacement;
 
     int variant = -99;
     const std::string file = FindFile(k, &variant);
-    if (file.empty()) return false;
+    if (file.empty()) return kNoReplacement;
+
+    /* Several GS content hashes / CLUT variants can resolve to the same DDS.
+     * Each one gets its own TextureEntry (its own UV size), but the pixels are
+     * identical -- so allocate the GPU texture once and share the handle. */
+    const auto uploaded = g_uploaded.find(file);
+    if (uploaded != g_uploaded.end())
+    {
+        out_file = file;
+        width = uploaded->second.first;
+        height = uploaded->second.second;
+        ++g_dedup_hits;
+        return kReuseUploaded;
+    }
 
     const size_t cap = ResidentCap();
     /* Once the budget is mostly spent, reserve the remainder for exact key
@@ -487,7 +511,7 @@ bool Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
             SDL_Log("ReiPan: hdpack: resident cap reached, skipping %s",
                     file.c_str());
         }
-        return false;
+        return kNoReplacement;
     }
 
     if (!DecodeDds(file, rgba, width, height))
@@ -498,7 +522,7 @@ bool Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
             ++g_logged_replaced;
             SDL_Log("ReiPan: hdpack: decode failed for %s", file.c_str());
         }
-        return false;
+        return kNoReplacement;
     }
 
     /* PCSX2 dumps keep alpha in GS terms: 0x80 is opaque, 0..0x7f partial.
@@ -563,11 +587,17 @@ bool Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
         SDL_Log("ReiPan: hdpack: replaced %dx%d with %s (variant %d)",
                 width, height, file.c_str(), variant);
     }
-    return true;
+    out_file = file;
+    return kNewPixels;
+}
+
+void MarkUploaded(const std::string &file, int width, int height)
+{
+    if (!file.empty()) g_uploaded.emplace(file, std::make_pair(width, height));
 }
 
 void Shutdown()
 {
-    if (g_probes != 0 || g_loads != 0) Report();
+    if (g_probes != 0 || g_loads != 0 || g_dedup_hits != 0) Report();
 }
 }

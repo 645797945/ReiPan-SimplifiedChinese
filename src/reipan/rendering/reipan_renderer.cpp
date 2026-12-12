@@ -1519,6 +1519,11 @@ size_t g_mesh_cache_build_bytes;
 Uint64 g_mesh_cache_build_start;
 
 std::unordered_map<uint64_t, TextureEntry> g_texture_cache;
+/* One GPU texture per replacement DDS.  Different GS content hashes can map
+ * to the same upscaled file; they get separate TextureEntry records (each
+ * with its own PS2 UV size) but share this handle.  The L2 cache never
+ * evicts, so these handles are never released individually. */
+std::unordered_map<std::string, SDL_GPUTexture *> g_hd_gpu_cache;
 std::unordered_map<uint64_t, Tex0CacheEntry> g_tex0_cache;
 std::vector<PendingTextureUpload> g_pending_texture_uploads;
 std::unordered_map<MeshCacheKey, MeshCacheEntryPtr, MeshCacheKeyHash>
@@ -10957,26 +10962,39 @@ TextureEntry *GetTexture(const sceGsTex0 *tex0, bool raw_alpha)
         std::vector<unsigned char> hd_rgba;
         int hd_w = 0;
         int hd_h = 0;
-        if (ReiPanHdPack::Load((sceGsTex0 *)tex0, hd_rgba, hd_w, hd_h))
+        std::string hd_file;
+        const ReiPanHdPack::LoadResult hd_kind =
+            ReiPanHdPack::Load((sceGsTex0 *)tex0, hd_rgba, hd_w, hd_h, hd_file);
+
+        SDL_GPUTexture *hd_texture = nullptr;
+        if (hd_kind == ReiPanHdPack::kNewPixels)
         {
-            SDL_GPUTexture *hd_texture =
-                CreateTexture(hd_w, hd_h, hd_rgba.data());
+            hd_texture = CreateTexture(hd_w, hd_h, hd_rgba.data());
             if (hd_texture != nullptr)
             {
-                TextureEntry entry{hd_texture, 1 << tex0->TW,
-                                   1 << tex0->TH, hash, true};
-                auto inserted = g_texture_cache.emplace(hash, entry);
-                if (!inserted.second)
-                {
-                    SDL_ReleaseGPUTexture(g_device, hd_texture);
-                }
-                else
-                {
-                    RegisterTex0CacheEntry(tex0_value, tex0,
-                                           &inserted.first->second);
-                }
-                return &inserted.first->second;
+                g_hd_gpu_cache.emplace(hd_file, hd_texture);
+                ReiPanHdPack::MarkUploaded(hd_file, hd_w, hd_h);
             }
+        }
+        else if (hd_kind == ReiPanHdPack::kReuseUploaded)
+        {
+            auto shared = g_hd_gpu_cache.find(hd_file);
+            if (shared != g_hd_gpu_cache.end()) hd_texture = shared->second;
+        }
+
+        if (hd_texture != nullptr)
+        {
+            TextureEntry entry{hd_texture, 1 << tex0->TW,
+                               1 << tex0->TH, hash, true};
+            auto inserted = g_texture_cache.emplace(hash, entry);
+            /* Shared handles are owned by g_hd_gpu_cache.  Never release one
+             * here, even if another lookup won the emplace race. */
+            if (inserted.second)
+            {
+                RegisterTex0CacheEntry(tex0_value, tex0,
+                                       &inserted.first->second);
+            }
+            return &inserted.first->second;
         }
     }
 
