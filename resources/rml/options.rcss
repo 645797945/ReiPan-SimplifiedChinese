@@ -187,13 +187,6 @@
     width: 168dp;
 }
 
-.slider .value
-{
-    width: 58dp;
-    text-align: right;
-    padding-right: 4dp;
-}
-
 /* A button: a steel well, the game's option slots, in an ink frame. */
 .action-value
 {
@@ -243,17 +236,34 @@
     color: #f6f2e2;
 }
 
-/* A slider: a steel well with the fill inside it, cream on the cursor's
- * row. */
-.track
+/* A slider takes a choice's place between the arrows: its value centred in
+ * the same column, and under it an ink hairline with the fill and a knob,
+ * cream on the cursor's row.  The whole slot is the hit area for a drag;
+ * the hairline is what the pointer's position is measured along (DragTo). */
+.slide
 {
     display: inline-block;
     position: relative;
-    width: 120dp;
-    height: 5dp;
-    margin: 0 4dp;
-    background-color: #0b1116;
-    border: 1dp #3d5058;
+    width: 168dp;
+    height: 19dp;
+}
+
+.slide .value
+{
+    display: block;
+    width: 100%;
+    min-width: 0;
+}
+
+.track
+{
+    display: block;
+    position: absolute;
+    left: 6dp;
+    right: 6dp;
+    bottom: 2.5dp;
+    height: 1dp;
+    background-color: #3d5058cc;
 }
 
 .fill
@@ -261,10 +271,26 @@
     display: block;
     position: absolute;
     left: 0;
-    top: 0;
-    bottom: 0;
+    top: -0.5dp;
+    height: 2dp;
     width: 0%;
     background-color: #5f7378;
+}
+
+.knob
+{
+    display: block;
+    position: absolute;
+    right: -1.5dp;
+    top: -1dp;
+    width: 3dp;
+    height: 4dp;
+    background-color: #8e989c;
+}
+
+.row.selected .track
+{
+    background-color: #8e989c99;
 }
 
 .row.selected .fill
@@ -272,9 +298,110 @@
     background-color: #d8ccb0;
 }
 
-.row.disabled .fill
+.row.selected .knob
+{
+    background-color: #f6f2e2;
+}
+
+.row.disabled .track
 {
     background-color: #1c272d;
+}
+
+.row.disabled .fill,
+.row.disabled .knob
+{
+    background-color: #2a3d48;
+}
+
+/* ---- bindings ---------------------------------------------------------- */
+
+/* A section's heading with its cells' names over them. */
+.heading.columns
+{
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+}
+
+.column-titles
+{
+    display: flex;
+    padding-right: 10dp;
+}
+
+.column
+{
+    display: inline-block;
+    width: 124dp;
+    margin-left: 6dp;
+    text-align: center;
+    font-size: 10.5dp;
+    color: #6f7d70;
+}
+
+.binding .row-value
+{
+    width: 260dp;
+}
+
+/* A cell: one of the game's option slots, a steel well in an ink frame; the
+ * one the cursor is on lit as a button is. */
+.cell
+{
+    display: inline-block;
+    width: 122dp;
+    height: 15dp;
+    margin-left: 6dp;
+    line-height: 15dp;
+    border: 1dp #2a3d48;
+    background-color: #0b1116;
+    text-align: center;
+    font-size: 11.5dp;
+    white-space: nowrap;
+    overflow: hidden;
+    color: #a9b2a0;
+}
+
+.cell:hover
+{
+    border-color: #5f7378;
+}
+
+.row.selected .cell
+{
+    border-color: #3d5058;
+    color: #c9cfc0;
+}
+
+.row.selected .cell.current
+{
+    border-color: #d8ccb0;
+    background-color: #2f4650;
+    color: #f6f2e2;
+}
+
+.cell.unbound,
+.row.selected .cell.unbound
+{
+    color: #4e5a58;
+}
+
+/* A source another control answers to as well: the notes' amber. */
+.cell.shared,
+.row.selected .cell.shared
+{
+    color: #e0a868;
+}
+
+/* Waiting for the key or the button: the pause's teal. */
+.cell.waiting,
+.row.selected .cell.waiting
+{
+    border-color: #9ee0da;
+    background-color: #173a3a;
+    color: #f6f2e2;
+    font-style: italic;
 }
 
 /* ---- help and prompts ------------------------------------------------- */

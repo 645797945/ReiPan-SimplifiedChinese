@@ -783,6 +783,7 @@ Rml::Input::KeyIdentifier PadKey(Uint8 button)
     case SDL_GAMEPAD_BUTTON_EAST:
     case SDL_GAMEPAD_BUTTON_NORTH:
     case SDL_GAMEPAD_BUTTON_START: return KI_ESCAPE;
+    case SDL_GAMEPAD_BUTTON_WEST: return KI_DELETE;
     case SDL_GAMEPAD_BUTTON_BACK: return KI_TAB;
     case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return KI_PRIOR;
     case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return KI_NEXT;
@@ -1405,6 +1406,13 @@ const char *KeyboardDirectionName(SDL_GamepadButton button)
 const char *PadTriggersName()
 {
     return ReiPan_InputGamepadUsesPlayStationPrompts() ? "L2 / R2" : "LT / RT";
+}
+
+void ForgetHeldInput()
+{
+    ClearNavigation();
+    g_rml.trigger_held[0] = false;
+    g_rml.trigger_held[1] = false;
 }
 
 Rml::Context *GetContext()

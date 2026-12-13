@@ -74,6 +74,8 @@ const char *PadButtonName(SDL_GamepadButton button);
 const char *KeyboardDirectionName(SDL_GamepadButton button);
 /* The two triggers' names, as one prompt shows them: L2 / R2 or LT / RT. */
 const char *PadTriggersName();
+/* Stop repeating a direction when a binding starts taking raw input. */
+void ForgetHeldInput();
 /* Whether the mouse was the last thing the player used.  RmlUi re-runs hover
  * whenever content moves under a resting pointer -- a list scrolled by the
  * pad, a screen opening where the pointer happens to be -- so a screen lets

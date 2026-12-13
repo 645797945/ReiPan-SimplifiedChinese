@@ -51,6 +51,17 @@ enum class RowKind
     Choice,
     Slider,
     Action,
+    /* One of the game's buttons or stick directions, with a cell for the
+     * keyboard and one for the controller. */
+    Binding,
+};
+
+/* A binding row's two cells. */
+enum BindingCell
+{
+    kCellKeyboard = 0,
+    kCellController = 1,
+    kCellCount = 2,
 };
 
 struct Row
@@ -82,8 +93,16 @@ struct Row
 
     /* Action. */
     std::string action;
-    Text action_value;
     std::function<void()> run;
+
+    /* Binding: one of reipan_input's buttons, or one way of one of its stick
+     * axes (side -1 toward 0, +1 toward 255); the name it goes by outside its
+     * section; and the cell the cursor is on. */
+    int bind_button = -1;
+    int bind_stick = -1;
+    int bind_side = 0;
+    std::string full_label;
+    int cell = kCellKeyboard;
 
     /* Built elements, and what they show, so a refresh only touches what
      * changed. */
@@ -91,9 +110,12 @@ struct Row
     Rml::Element *value = nullptr;
     Rml::Element *track = nullptr;
     Rml::Element *fill = nullptr;
+    Rml::Element *cells[kCellCount] = {};
     std::string shown_value;
     float shown_fill = -1.0f;
     int shown_enabled = -1;
+    std::string shown_cells[kCellCount];
+    int shown_cell_state[kCellCount] = {-1, -1};
 
     bool Selectable() const
     {
@@ -154,6 +176,31 @@ public:
     void ProcessEvent(Rml::Event &event) override;
 };
 
+/* A binding cell waiting for its key, button or stick. */
+struct Capture
+{
+    bool active = false;
+    RowRef row = {-1, -1};
+    int cell = kCellKeyboard;
+};
+
+/* The key, button or axis that ended a capture, kept from the menu until it
+ * is let go: a REIPAN_SRC_* kind and its code. */
+struct Held
+{
+    int kind = REIPAN_SRC_NONE;
+    int code = 0;
+};
+
+/* Something a control answers to, and the control: a button (0..15) or a
+ * stick direction (100 + stick * 2 + side), and its name. */
+struct Use
+{
+    int owner;
+    std::string label;
+    ReiPan_InputSource src;
+};
+
 struct OptionsState
 {
     Rml::Context *context = nullptr;
@@ -173,7 +220,10 @@ struct OptionsState
     ReiPanRmlCommon::ConfirmDialog confirm;
     Rml::Element *capture_dialog = nullptr;
     Rml::Element *capture_label = nullptr;
-    std::function<void(const ReiPan_InputSource &)> capture_key;
+    Rml::Element *capture_note = nullptr;
+    Capture capture;
+    Held held;
+    std::vector<Use> uses;
     Uint64 capture_deadline = 0;
     DisplaySettings pending_display{};
     DisplaySettings before_preview{};
@@ -250,34 +300,6 @@ Row Action(const char *label, Text help, const char *action,
     row.help = std::move(help);
     row.action = action;
     row.run = std::move(run);
-    return row;
-}
-
-void CloseBindingCapture()
-{
-    g_opt.capture_key = nullptr;
-    if (g_opt.capture_dialog != nullptr)
-        g_opt.capture_dialog->SetClass("hidden", true);
-}
-
-void ApplyBindingCapture(const ReiPan_InputSource &source)
-{
-    g_opt.capture_key(source);
-    CloseBindingCapture();
-    ReiPanUi::NoteSettingsChanged();
-    ReiPanRmlCommon::PlayDecide();
-}
-
-Row KeyboardBinding(const char *label, Text value,
-                    std::function<void(const ReiPan_InputSource &)> set)
-{
-    Row row = Action(label, {}, "", [label, set = std::move(set)] {
-        g_opt.capture_key = set;
-        g_opt.capture_deadline = SDL_GetTicks() + 5000;
-        g_opt.capture_label->SetInnerRML(ReiPanRmlCommon::Escape(Translate(label)));
-        g_opt.capture_dialog->SetClass("hidden", false);
-    });
-    row.action_value = std::move(value);
     return row;
 }
 
@@ -1481,125 +1503,813 @@ Page ControlsPage()
     return page;
 }
 
-int KeyboardButtonSlot(const ReiPan_InputButtonBinding &binding)
+/* ---------------------------------------------------------------------------
+ *  Bindings -- the overlay's Settings > Controls window, as rows.
+ *
+ *  The game's 16 buttons and its sticks' four axes are all it reads
+ *  (io/reipan_input.h), so a binding changed here moves that control
+ *  everywhere at once: play, the game's menus and its raw pad tests alike.
+ *  A row is one of them, with a cell for the keyboard and one for the
+ *  controller.  Choosing a cell waits for the key, the button or trigger, or
+ *  the stick, taken from raw events before the backend makes
+ *  menu keys of them.  Escape gives up and Backspace leaves the cell unbound,
+ *  as in the overlay; Delete or Square on a cell clears it too.  A source two
+ *  controls answer to is allowed -- both fire -- and is pointed out, because
+ *  it is almost always a mistake.
+ * ------------------------------------------------------------------------ */
+
+/* Half a stick's or a trigger's travel before a push counts as the one being
+ * waited for, so a stick resting off-centre or a trigger brushed on the way
+ * to a button does not bind itself; and where it counts as let go. */
+constexpr int kCaptureTravel = 16000;
+constexpr int kReleaseTravel = 8000;
+/* The threshold the input layer gives an axis source by default
+ * (REIPAN_TRIGGER_THRESHOLD), so the settings file need not spell it out. */
+constexpr int kAxisThreshold = 8000;
+constexpr int kMaxRampFrames = 30;
+
+/* What an unbound cell shows: an em dash. */
+constexpr const char *kUnbound = "\xE2\x80\x94";
+
+/* The game's buttons, by reipan_input's index, as the DUALSHOCK names them. */
+const char *const kButtonNames[REIPAN_PAD_BUTTON_COUNT] = {
+    "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right",
+    "Triangle", "Cross",      "Square",     "Circle",
+    "L1",       "L2",         "R1",         "R2",
+    "START",    "SELECT",     "L3",         "R3",
+};
+
+/* ---- names --------------------------------------------------------------- */
+
+/* The key on the player's own layout -- a scancode is a place on the
+ * keyboard, and the binding stays there whatever the layout prints on it. */
+std::string KeyText(int scancode)
 {
-    int available = -1;
-    for (int slot = 0; slot < REIPAN_INPUT_MAX_SOURCES; ++slot)
+    const SDL_Keycode key =
+        SDL_GetKeyFromScancode((SDL_Scancode)scancode, SDL_KMOD_NONE, false);
+    std::string name = key != SDLK_UNKNOWN ? SDL_GetKeyName(key) : "";
+    if (name.empty())
     {
-        const int kind = binding.src[slot].kind;
-        if (kind == REIPAN_SRC_KEY)
-            return slot;
-        if (kind == REIPAN_SRC_NONE && available < 0)
-            available = slot;
+        const char *code_name = SDL_GetScancodeName((SDL_Scancode)scancode);
+        name = code_name != nullptr ? code_name : "";
     }
-    return available;
+    return name.empty() ? "Key " + std::to_string(scancode) : name;
 }
 
-std::string KeyboardSourceName(const ReiPan_InputSource &source)
+/* One way of a stick, or a trigger. */
+std::string PadAxisText(int axis, int dir)
 {
-    if (source.kind == REIPAN_SRC_KEY)
+    const bool back = dir < 0;
+    switch (axis)
     {
-        const char *name = SDL_GetScancodeName(static_cast<SDL_Scancode>(source.code));
-        return name != nullptr && *name != '\0' ? name : "Unbound";
+    case SDL_GAMEPAD_AXIS_LEFTX: return back ? "Left stick left" : "Left stick right";
+    case SDL_GAMEPAD_AXIS_LEFTY: return back ? "Left stick up" : "Left stick down";
+    case SDL_GAMEPAD_AXIS_RIGHTX: return back ? "Right stick left" : "Right stick right";
+    case SDL_GAMEPAD_AXIS_RIGHTY: return back ? "Right stick up" : "Right stick down";
+    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: return ReiPan_InputGamepadUsesPlayStationPrompts() ? "L2" : "LT";
+    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: return ReiPan_InputGamepadUsesPlayStationPrompts() ? "R2" : "RT";
+    default:
+    {
+        const char *name = SDL_GetGamepadStringForAxis((SDL_GamepadAxis)axis);
+        return (name != nullptr ? std::string(name) : "Axis " + std::to_string(axis)) +
+               (back ? " -" : " +");
     }
-    return source.kind == REIPAN_SRC_NONE ? "Unbound" : "Controller binding";
+    }
 }
 
-Row KeyboardButtonRow(const char *label, int button)
+std::string SourceText(const ReiPan_InputSource &src)
 {
-    Row row = KeyboardBinding(label, [button] {
-        ReiPan_InputButtonBinding binding{};
-        ReiPan_InputGetButtonBinding(button, &binding);
-        const int slot = KeyboardButtonSlot(binding);
-        return slot >= 0 ? KeyboardSourceName(binding.src[slot]) : "Controller binding";
-    }, [button](const ReiPan_InputSource &source) {
-        ReiPan_InputButtonBinding binding{};
-        ReiPan_InputGetButtonBinding(button, &binding);
-        if (source.kind == REIPAN_SRC_NONE)
+    switch (src.kind)
+    {
+    case REIPAN_SRC_KEY: return std::string(Translate(KeyText(src.code)));
+    case REIPAN_SRC_PAD_BUTTON: return ReiPanRml::PadButtonName((SDL_GamepadButton)src.code);
+    case REIPAN_SRC_PAD_AXIS: return std::string(Translate(PadAxisText(src.code, src.dir)));
+    default: return "";
+    }
+}
+
+/* ---- what a cell holds --------------------------------------------------- */
+
+bool IsKeyboard(const ReiPan_InputSource &src)
+{
+    return src.kind == REIPAN_SRC_KEY;
+}
+
+bool IsController(const ReiPan_InputSource &src)
+{
+    return src.kind == REIPAN_SRC_PAD_BUTTON || src.kind == REIPAN_SRC_PAD_AXIS;
+}
+
+bool InCell(const ReiPan_InputSource &src, int cell)
+{
+    return cell == kCellKeyboard ? IsKeyboard(src) : IsController(src);
+}
+
+bool IsStick(const Row &row)
+{
+    return row.bind_stick >= 0;
+}
+
+/* The half of a stick's analog axis that pushes it toward `side`: the axis
+ * is read through the binding's sign (ReiPan_InputStickValue). */
+ReiPan_InputSource AnalogHalf(const ReiPan_InputSource &analog, int side)
+{
+    ReiPan_InputSource half = analog;
+    half.dir = side * (analog.dir < 0 ? -1 : 1);
+    return half;
+}
+
+/* A stick direction's keyboard cell is its digital source when that is a
+ * key; its controller cell is its half of the analog axis, and the digital
+ * source when that is a pad's. */
+std::vector<ReiPan_InputSource> CellSources(const Row &row, int cell)
+{
+    std::vector<ReiPan_InputSource> sources;
+    if (!IsStick(row))
+    {
+        ReiPan_InputButtonBinding binding;
+        if (ReiPan_InputGetButtonBinding(row.bind_button, &binding))
         {
-            for (auto &entry : binding.src)
+            for (const ReiPan_InputSource &src : binding.src)
             {
-                if (entry.kind == REIPAN_SRC_KEY)
-                    entry = {};
+                if (InCell(src, cell))
+                {
+                    sources.push_back(src);
+                }
             }
-            ReiPan_InputSetButtonBinding(button, &binding);
-            return;
         }
-        const int slot = KeyboardButtonSlot(binding);
-        if (slot < 0)
-            return;
+        return sources;
+    }
 
-        // The Port keyboard page exposes one keyboard source per logical
-        // button. Remove stale alternate keyboard sources before storing the
-        // replacement so the shown key matches the keys reaching the game.
-        for (auto &entry : binding.src)
+    ReiPan_InputStickBinding binding;
+    if (ReiPan_InputGetStickBinding(row.bind_stick, &binding))
+    {
+        if (cell == kCellController && binding.analog.kind == REIPAN_SRC_PAD_AXIS)
         {
-            if (entry.kind == REIPAN_SRC_KEY)
-                entry = {};
+            sources.push_back(AnalogHalf(binding.analog, row.bind_side));
         }
-        const int target = KeyboardButtonSlot(binding);
-        if (target < 0)
+        const ReiPan_InputSource &digital =
+            row.bind_side < 0 ? binding.neg : binding.pos;
+        if (InCell(digital, cell))
+        {
+            sources.push_back(digital);
+        }
+    }
+    return sources;
+}
+
+std::string CellText(const Row &row, int cell)
+{
+    std::string text;
+    for (const ReiPan_InputSource &src : CellSources(row, cell))
+    {
+        if (!text.empty())
+        {
+            text += " / ";
+        }
+        text += SourceText(src);
+    }
+    return text;
+}
+
+int OwnerOf(const Row &row)
+{
+    return IsStick(row) ? 100 + row.bind_stick * 2 + (row.bind_side > 0 ? 1 : 0)
+                        : row.bind_button;
+}
+
+bool SameSource(const ReiPan_InputSource &a, const ReiPan_InputSource &b)
+{
+    return a.kind != REIPAN_SRC_NONE && a.kind == b.kind && a.code == b.code &&
+           (a.kind != REIPAN_SRC_PAD_AXIS || (a.dir < 0) == (b.dir < 0));
+}
+
+/* What every binding row answers to, gathered once a frame. */
+void RefreshBindingState()
+{
+    g_opt.uses.clear();
+    for (const Page &page : g_opt.pages)
+    {
+        for (const Row &row : page.rows)
+        {
+            if (row.kind != RowKind::Binding)
+            {
+                continue;
+            }
+            for (int cell = 0; cell < kCellCount; cell++)
+            {
+                for (const ReiPan_InputSource &src : CellSources(row, cell))
+                {
+                    g_opt.uses.push_back({OwnerOf(row), row.full_label, src});
+                }
+            }
+        }
+    }
+}
+
+/* A source in this cell that another control answers to as well: false, or
+ * true with the source's name and the other control's. */
+bool FindShared(const Row &row, int cell, std::string *source, std::string *other)
+{
+    const int owner = OwnerOf(row);
+    for (const ReiPan_InputSource &src : CellSources(row, cell))
+    {
+        for (const Use &use : g_opt.uses)
+        {
+            if (use.owner != owner && SameSource(use.src, src))
+            {
+                if (source != nullptr)
+                {
+                    *source = SourceText(src);
+                }
+                if (other != nullptr)
+                {
+                    *other = use.label;
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* ---- changing a cell ----------------------------------------------------- */
+
+bool CanBindCell(const Row &row, int cell)
+{
+    if (IsStick(row))
+    {
+        ReiPan_InputStickBinding binding;
+        if (!ReiPan_InputGetStickBinding(row.bind_stick, &binding))
+            return false;
+        return cell == kCellController || !IsController(row.bind_side < 0 ? binding.neg : binding.pos);
+    }
+    ReiPan_InputButtonBinding binding;
+    if (!ReiPan_InputGetButtonBinding(row.bind_button, &binding))
+        return false;
+    for (const auto &source : binding.src)
+    {
+        if (source.kind == REIPAN_SRC_NONE || InCell(source, cell))
+            return true;
+    }
+    return false;
+}
+
+/* `src` in place of what the cell holds, or null to leave it unbound. */
+void SetCell(const Row &row, int cell, const ReiPan_InputSource *src)
+{
+    if (!IsStick(row))
+    {
+        ReiPan_InputButtonBinding binding;
+        if (!ReiPan_InputGetButtonBinding(row.bind_button, &binding))
+        {
             return;
-        binding.src[target] = source;
-        ReiPan_InputSetButtonBinding(button, &binding);
-    });
-    row.enabled = [button] {
-        ReiPan_InputButtonBinding binding{};
-        ReiPan_InputGetButtonBinding(button, &binding);
-        return KeyboardButtonSlot(binding) >= 0;
+        }
+        /* The new source takes the first slot the cell's old ones had, so a
+         * key put back where it was leaves the binding as it was. */
+        int slot = -1;
+        for (int s = 0; s < REIPAN_INPUT_MAX_SOURCES; s++)
+        {
+            if (InCell(binding.src[s], cell))
+            {
+                if (slot < 0)
+                {
+                    slot = s;
+                }
+                binding.src[s] = ReiPan_InputSource{};
+            }
+        }
+        if (src != nullptr)
+        {
+            for (int s = 0; slot < 0 && s < REIPAN_INPUT_MAX_SOURCES; s++)
+            {
+                if (binding.src[s].kind == REIPAN_SRC_NONE)
+                {
+                    slot = s;
+                }
+            }
+            if (slot < 0)
+                return;
+            binding.src[slot] = *src;
+        }
+        ReiPan_InputSetButtonBinding(row.bind_button, &binding);
+    }
+    else
+    {
+        ReiPan_InputStickBinding binding;
+        if (!ReiPan_InputGetStickBinding(row.bind_stick, &binding))
+        {
+            return;
+        }
+        ReiPan_InputSource &digital = row.bind_side < 0 ? binding.neg : binding.pos;
+        if (cell == kCellKeyboard)
+        {
+            if (IsController(digital))
+                return;
+            digital = src != nullptr ? *src : ReiPan_InputSource{};
+        }
+        else
+        {
+            binding.analog = src != nullptr ? *src : ReiPan_InputSource{};
+            if (IsController(digital))
+                digital = ReiPan_InputSource{};
+            // A new analog axis replaces both halves, including legacy pad buttons.
+            ReiPan_InputSource &opposite = row.bind_side < 0 ? binding.pos : binding.neg;
+            if (src != nullptr && IsController(opposite))
+                opposite = ReiPan_InputSource{};
+        }
+        ReiPan_InputSetStickBinding(row.bind_stick, &binding);
+    }
+    /* reipan_input owns the bindings, so the save has to be told. */
+    ReiPanUi::NoteSettingsChanged();
+}
+
+void ClearCell(const Row &row, int cell)
+{
+    SetCell(row, cell, nullptr);
+    ReiPanRmlCommon::PlayCancel();
+}
+
+/* ---- waiting for the key, the button or the stick ------------------------ */
+
+Row *CaptureRow()
+{
+    const RowRef ref = g_opt.capture.row;
+    if (!g_opt.capture.active || ref.page < 0 || ref.page >= (int)g_opt.pages.size() ||
+        ref.row < 0 || ref.row >= (int)g_opt.pages[ref.page].rows.size())
+    {
+        return nullptr;
+    }
+    return &g_opt.pages[ref.page].rows[ref.row];
+}
+
+bool Capturing(const Row &row, int cell)
+{
+    return CaptureRow() == &row && g_opt.capture.cell == cell;
+}
+
+std::string WaitingText(const Row &row, int cell)
+{
+    if (cell == kCellKeyboard)
+    {
+        return "Press a key...";
+    }
+    return IsStick(row) ? "Push a stick..." : "Press a button...";
+}
+
+void BeginCapture(Row &row, int cell)
+{
+    const auto found = g_opt.row_of.find(row.element);
+    if (found == g_opt.row_of.end())
+    {
+        return;
+    }
+    row.cell = cell;
+    if (!CanBindCell(row, cell))
+    {
+        ReiPanRmlCommon::PlayCancel();
+        return;
+    }
+    g_opt.capture.active = true;
+    g_opt.capture.row = found->second;
+    g_opt.capture.cell = cell;
+    g_opt.capture_deadline = SDL_GetTicks() + 5000;
+    g_opt.capture_label->SetInnerRML(ReiPanRmlCommon::Escape(Translate(row.full_label)));
+    g_opt.capture_note->SetInnerRML(ReiPanRmlCommon::Escape(Translate(WaitingText(row, cell))));
+    g_opt.capture_dialog->SetClass("hidden", false);
+    g_opt.held = Held();
+    /* From here the raw events are the capture's, so nothing the pad was
+     * holding may go on repeating. */
+    ReiPanRml::ForgetHeldInput();
+    ReiPanRmlCommon::PlayDecide();
+}
+
+void CancelCapture()
+{
+    g_opt.capture = Capture();
+    if (g_opt.capture_dialog != nullptr)
+        g_opt.capture_dialog->SetClass("hidden", true);
+}
+
+/* The capture is over -- bound, cleared or given up -- and the press that
+ * ended it stays away from the menu until it is let go. */
+void EndCapture(int held_kind, int held_code)
+{
+    CancelCapture();
+    g_opt.held.kind = held_kind;
+    g_opt.held.code = held_code;
+}
+
+void Bind(const Row &row, int cell, const ReiPan_InputSource &src)
+{
+    SetCell(row, cell, &src);
+    ReiPanRmlCommon::PlayDecide();
+}
+
+bool TakeCaptureEvent(const SDL_Event &event)
+{
+    Row *row = CaptureRow();
+    if (row == nullptr)
+    {
+        CancelCapture();
+        return false;
+    }
+    const int cell = g_opt.capture.cell;
+
+    switch (event.type)
+    {
+    case SDL_EVENT_KEY_DOWN:
+    {
+        if (event.key.scancode == SDL_SCANCODE_RETURN && (event.key.mod & SDL_KMOD_ALT) != 0)
+            return false;
+        if (event.key.repeat || event.key.scancode == SDL_SCANCODE_UNKNOWN)
+        {
+            return true;
+        }
+        const int code = (int)event.key.scancode;
+        if (event.key.scancode == SDL_SCANCODE_BACKSPACE)
+        {
+            ClearCell(*row, cell);
+        }
+        else if (event.key.scancode == SDL_SCANCODE_ESCAPE || cell != kCellKeyboard)
+        {
+            /* Escape, or any key where a controller's input is wanted. */
+            ReiPanRmlCommon::PlayCancel();
+        }
+        else
+        {
+            Bind(*row, cell, ReiPan_InputSource{REIPAN_SRC_KEY, code, 0, 0});
+        }
+        EndCapture(REIPAN_SRC_KEY, code);
+        return true;
+    }
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    {
+        const int button = event.gbutton.button;
+        /* A button is the way out of waiting for a key or a stick -- a pad
+         * user who wandered into one has no Escape. */
+        if (cell == kCellKeyboard || IsStick(*row))
+        {
+            ReiPanRmlCommon::PlayCancel();
+        }
+        else
+        {
+            Bind(*row, cell, ReiPan_InputSource{REIPAN_SRC_PAD_BUTTON, button, 0, 0});
+        }
+        EndCapture(REIPAN_SRC_PAD_BUTTON, button);
+        return true;
+    }
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+    {
+        const int axis = event.gaxis.axis;
+        const int value = event.gaxis.value;
+        const bool trigger = axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ||
+                             axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+        if (cell == kCellKeyboard || (IsStick(*row) && trigger) ||
+            (value > -kCaptureTravel && value < kCaptureTravel))
+        {
+            return true;
+        }
+        const int sign = value < 0 ? -1 : 1;
+        /* A stick direction takes the axis read so that the way it was pushed
+         * is this direction; the other way follows. */
+        const int dir = IsStick(*row) ? row->bind_side * sign : sign;
+        Bind(*row, cell, ReiPan_InputSource{REIPAN_SRC_PAD_AXIS, axis, dir, kAxisThreshold});
+        EndCapture(REIPAN_SRC_PAD_AXIS, axis);
+        return true;
+    }
+    case SDL_EVENT_KEY_UP:
+    case SDL_EVENT_TEXT_INPUT:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool TakeHeldEvent(const SDL_Event &event)
+{
+    Held &held = g_opt.held;
+    switch (held.kind)
+    {
+    case REIPAN_SRC_KEY:
+        if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
+            (int)event.key.scancode == held.code)
+        {
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
+            {
+                held = Held(); /* pressed again: the menu's */
+                return false;
+            }
+            if (event.type == SDL_EVENT_KEY_UP)
+            {
+                held = Held();
+            }
+            return true;
+        }
+        break;
+    case REIPAN_SRC_PAD_BUTTON:
+        if ((event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+             event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
+            (int)event.gbutton.button == held.code)
+        {
+            held = Held();
+            return event.type == SDL_EVENT_GAMEPAD_BUTTON_UP;
+        }
+        break;
+    case REIPAN_SRC_PAD_AXIS:
+        if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+            (int)event.gaxis.axis == held.code)
+        {
+            /* The motion that lets go goes through, so the menu sees the
+             * stick back in the middle. */
+            if (event.gaxis.value > -kReleaseTravel && event.gaxis.value < kReleaseTravel)
+            {
+                held = Held();
+                return false;
+            }
+            return true;
+        }
+        break;
+    default:
+        break;
+    }
+    return false;
+}
+
+/* ---- showing it ---------------------------------------------------------- */
+
+void RefreshBindingRow(Row &row)
+{
+    enum
+    {
+        kWaiting = 1,
+        kCurrent = 2,
+        kShared = 4,
+        kUnboundCell = 8,
     };
+    for (int cell = 0; cell < kCellCount; cell++)
+    {
+        Rml::Element *element = row.cells[cell];
+        if (element == nullptr)
+        {
+            continue;
+        }
+        std::string text;
+        int state = cell == row.cell ? kCurrent : 0;
+        if (Capturing(row, cell))
+        {
+            text = Translate(WaitingText(row, cell));
+            state |= kWaiting;
+        }
+        else
+        {
+            text = CellText(row, cell);
+            if (text.empty())
+            {
+                text = CanBindCell(row, cell) ? kUnbound : UiText("No free slot");
+                state |= kUnboundCell;
+            }
+            else if (FindShared(row, cell, nullptr, nullptr))
+            {
+                state |= kShared;
+            }
+        }
+        if (text != row.shown_cells[cell])
+        {
+            element->SetInnerRML(ReiPanRmlCommon::Escape(text));
+            row.shown_cells[cell] = text;
+        }
+        if (state != row.shown_cell_state[cell])
+        {
+            element->SetClass("waiting", (state & kWaiting) != 0);
+            element->SetClass("current", (state & kCurrent) != 0);
+            element->SetClass("shared", (state & kShared) != 0);
+            element->SetClass("unbound", (state & kUnboundCell) != 0);
+            row.shown_cell_state[cell] = state;
+        }
+    }
+}
+
+std::string BindingHelp(const Row &row)
+{
+    if (!CanBindCell(row, row.cell))
+        return UiText("Clear a binding on the other device to free a slot.");
+    std::string text(Translate(row.full_label));
+    if (IsStick(row) && row.cell == kCellController)
+    {
+        text += UiText(" The opposite stick direction changes too.");
+    }
+    std::string source;
+    std::string other;
+    if (FindShared(row, row.cell, &source, &other))
+    {
+        char warning[256];
+        SDL_snprintf(warning, sizeof(warning), UiText(" %s also triggers %s."),
+                     source.c_str(), Translate(other).data());
+        text += warning;
+    }
+    return text;
+}
+
+/* ---- the page ------------------------------------------------------------ */
+
+/* A section's heading, naming the cells under it. */
+Row Columns(const char *label)
+{
+    Row row = Heading(label);
+    row.names = {"Keyboard", "Controller"};
     return row;
 }
 
-Row KeyboardStickRow(const char *label, int axis, ReiPan_InputSource ReiPan_InputStickBinding::*direction)
+Row ButtonRow(const char *label, int button)
 {
-    Row row = KeyboardBinding(label, [axis, direction] {
-        ReiPan_InputStickBinding binding{};
-        ReiPan_InputGetStickBinding(axis, &binding);
-        return KeyboardSourceName(binding.*direction);
-    }, [axis, direction](const ReiPan_InputSource &source) {
-        ReiPan_InputStickBinding binding{};
-        ReiPan_InputGetStickBinding(axis, &binding);
-        binding.*direction = source;
-        ReiPan_InputSetStickBinding(axis, &binding);
-    });
-    row.enabled = [axis, direction] {
-        ReiPan_InputStickBinding binding{};
-        ReiPan_InputGetStickBinding(axis, &binding);
-        const int kind = (binding.*direction).kind;
-        return kind == REIPAN_SRC_NONE || kind == REIPAN_SRC_KEY;
-    };
+    Row row;
+    row.kind = RowKind::Binding;
+    row.label = label;
+    row.full_label = kButtonNames[button];
+    row.bind_button = button;
     return row;
 }
 
-Page KeyboardPage()
+Row StickRow(const char *label, const char *full_label, int stick, int side)
 {
-    Page page{"keyboard", "Keyboard", {}};
-    auto &rows = page.rows;
-    static constexpr const char *buttons[REIPAN_PAD_BUTTON_COUNT] = {
-        "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right",
-        "Triangle", "Cross", "Square", "Circle", "L1", "L2", "R1", "R2",
-        "Start", "Select", "L3", "R3",
-    };
-    rows.push_back(Heading("Buttons"));
-    for (int button = 0; button < REIPAN_PAD_BUTTON_COUNT; ++button)
-        rows.push_back(KeyboardButtonRow(buttons[button], button));
+    Row row;
+    row.kind = RowKind::Binding;
+    row.label = label;
+    row.full_label = full_label;
+    row.bind_stick = stick;
+    row.bind_side = side;
+    return row;
+}
 
-    using Stick = ReiPan_InputStickBinding;
-    rows.push_back(Heading("Movement"));
-    rows.push_back(KeyboardStickRow("Move forward", 1, &Stick::neg));
-    rows.push_back(KeyboardStickRow("Move backward", 1, &Stick::pos));
-    rows.push_back(KeyboardStickRow("Move left", 0, &Stick::neg));
-    rows.push_back(KeyboardStickRow("Move right", 0, &Stick::pos));
-    rows.push_back(Heading("Aim"));
-    rows.push_back(KeyboardStickRow("Aim up", 3, &Stick::neg));
-    rows.push_back(KeyboardStickRow("Aim down", 3, &Stick::pos));
-    rows.push_back(KeyboardStickRow("Aim left", 2, &Stick::neg));
-    rows.push_back(KeyboardStickRow("Aim right", 2, &Stick::pos));
+/* The ramp of a stick's keys, X and Y alike (`stick` is its X). */
+Row KeyRampRow(int stick, const char *help)
+{
+    Row row = Slider(
+        "Key ramp", Fixed(help), 1.0f, (float)kMaxRampFrames, 1.0f,
+        [stick] {
+            ReiPan_InputStickBinding binding;
+            return ReiPan_InputGetStickBinding(stick, &binding)
+                       ? (float)binding.ramp_frames
+                       : 1.0f;
+        },
+        [stick](float value) {
+            const int frames = std::clamp((int)std::lround(value), 1, kMaxRampFrames);
+            for (int axis : {stick, stick + 1})
+            {
+                ReiPan_InputStickBinding binding;
+                if (ReiPan_InputGetStickBinding(axis, &binding))
+                {
+                    binding.ramp_frames = frames;
+                    ReiPan_InputSetStickBinding(axis, &binding);
+                }
+            }
+        },
+        [](float value) {
+            return value <= 1.0f ? std::string("Instant")
+                                 : Printf(UiText("%.0f frames"), (double)value);
+        });
+    row.input_setting = true;
+    return row;
+}
+
+/* Automatic, then every pad SDL sees, then a chosen one that is not plugged
+ * in -- remembered all the same, and played with once it is. */
+struct PadEntry
+{
+    std::string name;
+    std::string guid;
+};
+
+std::vector<PadEntry> PadEntries()
+{
+    std::vector<PadEntry> entries = {{"Automatic", ""}};
+    const char *preferred = ReiPan_InputGetPreferredGamepad();
+    bool preferred_seen = preferred == nullptr || preferred[0] == '\0';
+    const int count = ReiPan_InputGetGamepadCount();
+    for (int i = 0; i < count; i++)
+    {
+        char name[128];
+        char guid[REIPAN_GAMEPAD_GUID_LEN];
+        if (!ReiPan_InputGetGamepadInfo(i, name, sizeof(name), guid, sizeof(guid)))
+        {
+            continue;
+        }
+        entries.push_back({name, guid});
+        if (!preferred_seen && SDL_strcasecmp(guid, preferred) == 0)
+        {
+            preferred_seen = true;
+        }
+    }
+    if (!preferred_seen)
+    {
+        entries.push_back({"Chosen (not connected)", preferred});
+    }
+    return entries;
+}
+
+std::string ControllerHelp()
+{
+    std::string text = UiText("The selected controller is preferred whenever connected. ");
+    char name[128];
+    char guid[REIPAN_GAMEPAD_GUID_LEN];
+    if (ReiPan_InputGetActiveGamepad(name, sizeof(name), guid, sizeof(guid)))
+    {
+        text += std::string(UiText("Active controller: ")) + name;
+    }
+    else
+    {
+        text += UiText("No controller is connected.");
+    }
+    return text;
+}
+
+Row ControllerRow()
+{
+    Row row = Choice(
+        "Controller", ControllerHelp, {},
+        [] {
+            const char *preferred = ReiPan_InputGetPreferredGamepad();
+            if (preferred == nullptr || preferred[0] == '\0')
+            {
+                return 0;
+            }
+            const std::vector<PadEntry> entries = PadEntries();
+            for (int i = 1; i < (int)entries.size(); i++)
+            {
+                if (SDL_strcasecmp(entries[i].guid.c_str(), preferred) == 0)
+                {
+                    return i;
+                }
+            }
+            return 0;
+        },
+        [](int index) {
+            const std::vector<PadEntry> entries = PadEntries();
+            ReiPan_InputSetPreferredGamepad(
+                index > 0 && index < (int)entries.size() ? entries[index].guid.c_str()
+                                                         : nullptr);
+        });
+    row.count_of = [] { return (int)PadEntries().size(); };
+    row.name_of = [](int index) {
+        const std::vector<PadEntry> entries = PadEntries();
+        return index >= 0 && index < (int)entries.size() ? entries[index].name
+                                                         : std::string();
+    };
+    row.input_setting = true;
+    return row;
+}
+
+Page BindingsPage()
+{
+    Page page{"bindings", "Bindings", {}};
+    std::vector<Row> &rows = page.rows;
+
+    rows.push_back(ControllerRow());
+
+    /* The face buttons first, then the shoulders, the stick clicks and the
+     * two in the middle. */
+    rows.push_back(Columns("Buttons"));
+    static const int kButtons[] = {5, 7, 6, 4, 8, 10, 9, 11, 14, 15, 12, 13};
+    for (int button : kButtons)
+    {
+        rows.push_back(ButtonRow(kButtonNames[button], button));
+    }
+
+    rows.push_back(Columns("D-pad"));
+    rows.push_back(ButtonRow("Up", 0));
+    rows.push_back(ButtonRow("Down", 1));
+    rows.push_back(ButtonRow("Left", 2));
+    rows.push_back(ButtonRow("Right", 3));
+
+    /* reipan_input's sticks: 0 / 1 the left's X / Y, 2 / 3 the right's. */
+    rows.push_back(Columns("Left stick"));
+    rows.push_back(StickRow("Up", "Left stick up", 1, -1));
+    rows.push_back(StickRow("Down", "Left stick down", 1, 1));
+    rows.push_back(StickRow("Left", "Left stick left", 0, -1));
+    rows.push_back(StickRow("Right", "Left stick right", 0, 1));
+    rows.push_back(KeyRampRow(
+        0, "How long a held key takes to push the left stick all the way. "
+           "Instant is what walking wants."));
+
+    rows.push_back(Columns("Right stick"));
+    rows.push_back(StickRow("Up", "Right stick up", 3, -1));
+    rows.push_back(StickRow("Down", "Right stick down", 3, 1));
+    rows.push_back(StickRow("Left", "Right stick left", 2, -1));
+    rows.push_back(StickRow("Right", "Right stick right", 2, 1));
+    rows.push_back(KeyRampRow(
+        2, "How long a held key takes to push the right stick all the way, so "
+           "aiming from the keyboard can be steered rather than all or "
+           "nothing."));
+
     rows.push_back(Heading(""));
-    rows.push_back(RestorePageDefaults([] {
-        ReiPan_InputResetKeyboardBindings();
-        ReiPanUi::NoteSettingsChanged();
+    rows.push_back(Action("Reset keyboard bindings", Fixed("Keep controller bindings."),
+                          "Reset", [] {
+        g_opt.confirm.Open("Reset keyboard bindings?", "", [] {
+            ReiPan_InputResetKeyboardBindings();
+            ReiPanUi::NoteSettingsChanged();
+        });
     }));
     return page;
 }
@@ -1754,10 +2464,29 @@ std::string RowRml(const Row &row, int page, int index)
 {
     using ReiPanRmlCommon::Escape;
     const std::string id = RowId(page, index);
+    if (row.kind == RowKind::Heading && !row.names.empty())
+    {
+        std::string rml = "<div class=\"heading columns\" id=\"" + id +
+                          "\"><span class=\"heading-label\">" + Escape(Translate(row.label)) +
+                          "</span><span class=\"column-titles\">";
+        for (const std::string &name : row.names)
+        {
+            rml += "<span class=\"column\">" + Escape(Translate(name)) + "</span>";
+        }
+        return rml + "</span></div>";
+    }
     if (row.kind == RowKind::Heading)
     {
         return "<div class=\"heading\" id=\"" + id + "\">" + Escape(Translate(row.label)) +
                "</div>";
+    }
+    if (row.kind == RowKind::Binding)
+    {
+        return "<div class=\"row selectable binding\" id=\"" + id +
+               "\"><span class=\"row-label\">" + Escape(Translate(row.label)) +
+               "</span><span class=\"row-value\"><span class=\"cell keyboard\" id=\"" +
+               id + "-cell0\"></span><span class=\"cell controller\" id=\"" + id +
+               "-cell1\"></span></span></div>";
     }
 
     const char *kind = row.kind == RowKind::Choice   ? "choice"
@@ -1776,11 +2505,16 @@ std::string RowRml(const Row &row, int page, int index)
         rml += "<span class=\"arrow left\">" + std::string(kArrowLeft) + "</span>";
         if (row.kind == RowKind::Slider)
         {
-            rml += "<span class=\"track\" id=\"" + id +
+            /* The value where a choice's goes, the gauge under it. */
+            rml += "<span class=\"slide\"><span class=\"value\" id=\"" + id +
+                   "-value\"></span><span class=\"track\" id=\"" + id +
                    "-track\"><span class=\"fill\" id=\"" + id +
-                   "-fill\"></span></span>";
+                   "-fill\"><span class=\"knob\"></span></span></span></span>";
         }
-        rml += "<span class=\"value\" id=\"" + id + "-value\"></span>";
+        else
+        {
+            rml += "<span class=\"value\" id=\"" + id + "-value\"></span>";
+        }
         rml += "<span class=\"arrow right\">" + std::string(kArrowRight) + "</span>";
     }
     rml += "</span></div>";
@@ -1795,7 +2529,7 @@ void BuildPages()
     g_opt.pages.push_back(GraphicsPage());
     g_opt.pages.push_back(AudioPage());
     g_opt.pages.push_back(ControlsPage());
-    g_opt.pages.push_back(KeyboardPage());
+    g_opt.pages.push_back(BindingsPage());
     g_opt.pages.push_back(CameraPage());
     g_opt.pages.push_back(CrtPage());
 
@@ -1836,6 +2570,11 @@ void BuildPages()
             row.shown_value.clear();
             row.shown_fill = -1.0f;
             row.shown_enabled = -1;
+            if (row.kind == RowKind::Binding)
+            {
+                row.cells[kCellKeyboard] = g_opt.document->GetElementById(id + "-cell0");
+                row.cells[kCellController] = g_opt.document->GetElementById(id + "-cell1");
+            }
             if (row.element != nullptr)
             {
                 g_opt.row_of[row.element] = {p, r};
@@ -1896,6 +2635,17 @@ void Adjust(Row &row, int direction)
     {
         return;
     }
+    if (row.kind == RowKind::Binding)
+    {
+        /* Left and right go between the keyboard and the controller. */
+        const int cell = std::clamp(row.cell + direction, 0, kCellCount - 1);
+        if (cell != row.cell)
+        {
+            row.cell = cell;
+            ReiPanRmlCommon::PlayCursor();
+        }
+        return;
+    }
     if (row.kind == RowKind::Choice)
     {
         const int count = row.Count();
@@ -1940,6 +2690,10 @@ void Activate(Row &row)
     {
         Adjust(row, 1);
     }
+    else if (row.kind == RowKind::Binding)
+    {
+        BeginCapture(row, row.cell);
+    }
     else if (row.kind == RowKind::Action)
     {
         ReiPanRmlCommon::PlayDecide();
@@ -1957,7 +2711,7 @@ std::string ValueText(const Row &row)
     case RowKind::Slider:
         return row.format(row.get_value());
     case RowKind::Action:
-        return row.action_value ? row.action_value() : row.action;
+        return row.action;
     default:
         return "";
     }
@@ -1967,6 +2721,11 @@ void RefreshRow(Row &row)
 {
     if (row.element == nullptr || row.kind == RowKind::Heading)
     {
+        return;
+    }
+    if (row.kind == RowKind::Binding)
+    {
+        RefreshBindingRow(row);
         return;
     }
     const int enabled = row.IsEnabled() ? 1 : 0;
@@ -2084,6 +2843,8 @@ void ShowPage(int index, bool sound)
     }
     g_opt.page = index;
     Page &page = CurrentPage();
+    if (page.id == std::string_view("bindings"))
+        RefreshBindingState();
     for (Row &row : page.rows)
     {
         RefreshRow(row);
@@ -2114,10 +2875,10 @@ void HandleKey(Rml::Event &event)
 {
     const int key = event.GetParameter<int>("key_identifier", Rml::Input::KI_UNKNOWN);
     const bool shift = event.GetParameter<int>("shift_key", 0) != 0;
-    if (g_opt.capture_key)
+    if (g_opt.capture.active)
     {
         if (key == Rml::Input::KI_ESCAPE)
-            CloseBindingCapture();
+            CancelCapture();
         event.StopPropagation();
         return;
     }
@@ -2130,6 +2891,14 @@ void HandleKey(Rml::Event &event)
     Row *row = SelectedRow();
     switch (key)
     {
+    /* Delete, Backspace or Square: a binding cell left unbound. */
+    case Rml::Input::KI_DELETE:
+    case Rml::Input::KI_BACK:
+        if (row != nullptr && row->kind == RowKind::Binding)
+        {
+            ClearCell(*row, row->cell);
+        }
+        break;
     case Rml::Input::KI_UP: MoveCursor(-1); break;
     case Rml::Input::KI_DOWN: MoveCursor(1); break;
     case Rml::Input::KI_LEFT:
@@ -2223,7 +2992,7 @@ void DragTo(Row &row, float mouse_x)
 void HandlePointer(Rml::Event &event)
 {
     Rml::Element *target = event.GetTargetElement();
-    if (g_opt.capture_key)
+    if (g_opt.capture.active)
     {
         if (event == Rml::EventId::Click && event.GetParameter<int>("button", 0) == 0)
         {
@@ -2231,12 +3000,14 @@ void HandlePointer(Rml::Event &event)
             {
                 if (target->GetId() == "capture-cancel")
                 {
-                    CloseBindingCapture();
+                    CancelCapture();
                     break;
                 }
                 if (target->GetId() == "capture-clear")
                 {
-                    ApplyBindingCapture({});
+                    if (Row *row = CaptureRow())
+                        ClearCell(*row, g_opt.capture.cell);
+                    CancelCapture();
                     break;
                 }
             }
@@ -2263,15 +3034,23 @@ void HandlePointer(Rml::Event &event)
         return;
     }
 
+    Rml::Element *tagged = nullptr;
     RowRef ref{-1, -1};
     Row *row = RowAt(target, &ref);
     if (event == Rml::EventId::Mouseover)
     {
         if (ReiPanRml::PointerActive() && row != nullptr &&
-            ref.page == g_opt.page && row->Selectable() &&
-            ref.row != CurrentPage().selected)
+            ref.page == g_opt.page && row->Selectable())
         {
-            Select(ref.row, false);
+            if (ref.row != CurrentPage().selected)
+            {
+                Select(ref.row, false);
+            }
+            if (row->kind == RowKind::Binding && HasAncestorClass(target, "cell", &tagged))
+            {
+                row->cell = tagged->IsClassSet("controller") ? kCellController
+                                                             : kCellKeyboard;
+            }
         }
         return;
     }
@@ -2280,7 +3059,7 @@ void HandlePointer(Rml::Event &event)
         if (event.GetParameter<int>("button", -1) == 0 &&
             ref.page == g_opt.page && row != nullptr &&
             row->kind == RowKind::Slider && row->IsEnabled() &&
-            HasAncestorClass(target, "track", nullptr))
+            HasAncestorClass(target, "slide", nullptr))
         {
             g_opt.dragging = ref;
             DragTo(*row, mouse_x);
@@ -2291,7 +3070,6 @@ void HandlePointer(Rml::Event &event)
     /* Click. */
     if (event != Rml::EventId::Click || event.GetParameter<int>("button", 0) != 0)
         return;
-    Rml::Element *tagged = nullptr;
     if (HasAncestorClass(target, "tab", &tagged))
     {
         const int index = std::atoi(tagged->GetId().c_str() + 4);
@@ -2311,6 +3089,14 @@ void HandlePointer(Rml::Event &event)
         else if (id == "prompt-next")
         {
             ShowPage(g_opt.page + 1, true);
+        }
+        else if (id == "prompt-clear")
+        {
+            if (Row *selected = SelectedRow();
+                selected != nullptr && selected->kind == RowKind::Binding)
+            {
+                ClearCell(*selected, selected->cell);
+            }
         }
         else if (id == "prompt-move" || id == "prompt-adjust")
         {
@@ -2332,6 +3118,12 @@ void HandlePointer(Rml::Event &event)
     }
     if (row->Selectable())
         Select(ref.row, false);
+    if (row->kind == RowKind::Binding)
+    {
+        if (HasAncestorClass(target, "cell", &tagged))
+            BeginCapture(*row, tagged->IsClassSet("controller") ? kCellController : kCellKeyboard);
+        return;
+    }
     if (HasAncestorClass(target, "arrow", &tagged))
     {
         Adjust(*row, tagged->IsClassSet("left") ? -1 : 1);
@@ -2363,7 +3155,10 @@ void RefreshHelpAndPrompts()
     std::string help;
     if (const Row *row = SelectedRow(); row != nullptr && !g_opt.confirm.IsOpen())
     {
-        help = row->help ? std::string(Translate(row->help())) : "";
+        if (row->kind == RowKind::Binding)
+            help = BindingHelp(*row);
+        else if (row->help)
+            help = Translate(row->help());
         if (!row->IsEnabled() && !help.empty())
         {
             help += UiText(" (Not available with the current settings.)");
@@ -2385,7 +3180,16 @@ void RefreshHelpAndPrompts()
         {"Enter", SDL_GAMEPAD_BUTTON_SOUTH, "Select", nullptr},
         {"Esc", SDL_GAMEPAD_BUTTON_NORTH, "Back", "prompt-back"},
     };
-    std::string prompts = ReiPanRmlCommon::PromptsRml(kPrompts, SDL_arraysize(kPrompts));
+    static const ReiPanRmlCommon::Prompt kBindingPrompts[] = {
+        kPrompts[0], kPrompts[1], kPrompts[2],
+        {"Enter", SDL_GAMEPAD_BUTTON_SOUTH, "Change", nullptr},
+        {"Del", SDL_GAMEPAD_BUTTON_WEST, "Clear", "prompt-clear"},
+        kPrompts[4],
+    };
+    const Row *selected = SelectedRow();
+    std::string prompts = selected != nullptr && selected->kind == RowKind::Binding
+        ? ReiPanRmlCommon::PromptsRml(kBindingPrompts, SDL_arraysize(kBindingPrompts))
+        : ReiPanRmlCommon::PromptsRml(kPrompts, SDL_arraysize(kPrompts));
     if (prompts != g_opt.shown_prompts && g_opt.prompts != nullptr)
     {
         g_opt.prompts->SetInnerRML(prompts);
@@ -2415,12 +3219,12 @@ bool Init(Rml::Context *context)
     g_opt.prompts = g_opt.document->GetElementById("prompts");
     g_opt.capture_dialog = g_opt.document->GetElementById("key-capture");
     g_opt.capture_label = g_opt.document->GetElementById("capture-label");
-    Rml::Element *capture_note = g_opt.document->GetElementById("capture-note");
+    g_opt.capture_note = g_opt.document->GetElementById("capture-note");
     Rml::Element *capture_clear = g_opt.document->GetElementById("capture-clear");
     Rml::Element *capture_cancel = g_opt.document->GetElementById("capture-cancel");
     if (g_opt.tabs == nullptr || g_opt.pages_root == nullptr ||
         g_opt.capture_dialog == nullptr || g_opt.capture_label == nullptr ||
-        capture_note == nullptr || capture_clear == nullptr || capture_cancel == nullptr)
+        g_opt.capture_note == nullptr || capture_clear == nullptr || capture_cancel == nullptr)
     {
         SDL_Log("ReiPan RmlUi: %s is missing #tabs or #pages", kDocumentPath);
         g_opt.document->Close();
@@ -2428,7 +3232,6 @@ bool Init(Rml::Context *context)
         return false;
     }
     g_opt.confirm.Attach(g_opt.document, "confirm");
-    capture_note->SetInnerRML(ReiPanRmlCommon::Escape(UiText("Waiting for a key")));
     capture_clear->SetInnerRML(ReiPanRmlCommon::Escape(UiText("Clear binding")));
     capture_cancel->SetInnerRML(ReiPanRmlCommon::Escape(UiText("Cancel")));
     for (Rml::EventId id : {Rml::EventId::Keydown, Rml::EventId::Click,
@@ -2454,12 +3257,14 @@ void Frame()
         return;
     }
 
-    if (g_opt.capture_key && SDL_GetTicks() >= g_opt.capture_deadline)
-        CloseBindingCapture();
+    if (g_opt.capture.active && SDL_GetTicks() >= g_opt.capture_deadline)
+        CancelCapture();
     UpdateDisplayPreview();
     /* Every frame, because a setting can move under the screen -- Alt+Enter,
      * the overlay -- and one that enables another greys or frees it. */
     Page &page = CurrentPage();
+    if (page.id == std::string_view("bindings"))
+        RefreshBindingState();
     for (Row &row : page.rows)
     {
         RefreshRow(row);
@@ -2474,29 +3279,15 @@ void Frame()
 
 bool CaptureBindingEvent(const SDL_Event &event)
 {
-    if (!g_opt.capture_key)
+    if (!g_opt.open)
         return false;
     if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
-        CloseBindingCapture();
-    if (event.type != SDL_EVENT_KEY_DOWN)
-        return false;
-
-    const SDL_Scancode key = event.key.scancode;
-    if (event.key.repeat || key == SDL_SCANCODE_UNKNOWN)
-        return true;
-    if (key == SDL_SCANCODE_RETURN && (event.key.mod & SDL_KMOD_ALT) != 0)
-        return false;
-    if (key == SDL_SCANCODE_ESCAPE)
     {
-        CloseBindingCapture();
-        return true;
+        CancelCapture();
+        g_opt.held = Held();
+        return false;
     }
-
-    if (key == SDL_SCANCODE_BACKSPACE)
-        ApplyBindingCapture({});
-    else
-        ApplyBindingCapture({REIPAN_SRC_KEY, key, 0, 0});
-    return true;
+    return g_opt.capture.active ? TakeCaptureEvent(event) : TakeHeldEvent(event);
 }
 }
 
@@ -2529,7 +3320,8 @@ int ReiPan_RmlOptionsOpen(int from)
 
 void ReiPan_RmlOptionsClose(void)
 {
-    CloseBindingCapture();
+    CancelCapture();
+    g_opt.held = Held();
     CancelDisplayPreview();
     if (g_opt.open)
         ReiPan_ConfigCaptureAndSave();
