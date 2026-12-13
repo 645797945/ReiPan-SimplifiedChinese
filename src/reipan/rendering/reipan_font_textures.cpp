@@ -60,6 +60,11 @@ int CurrentSet()
 {
     return 0;
 }
+
+const std::string &Identity()
+{
+    return identities[CurrentSet()];
+}
 bool LoadOverride(int bank, int width, int height, Image &image)
 {
     const int set = CurrentSet();

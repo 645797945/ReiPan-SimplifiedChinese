@@ -24,6 +24,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <system_error>
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
@@ -5939,6 +5941,7 @@ SDL_GPUTexture *CreateTexture(int width, int height, const unsigned char *rgba)
 TextureEntry *GetHdFontTexture(int bank, int width, int height)
 {
     if (!reipan_config.renderer.hd_fonts || bank < 0 || bank >= 10) return nullptr;
+    ReiPanFonts::Prepare();  // ensure the disc's font fingerprint is computed
     auto &entry = g_hd_font_textures[bank];
     if (!g_hd_font_attempted[bank])
     {
@@ -14675,6 +14678,83 @@ void ReiPan_RendererSetFontTexture(int bank, const sceGsTex0 *tex0)
 }
 
 #ifdef REIPAN_SLPS_25544_CHS
+namespace
+{
+// Export helper: write the decoded font atlas as a 4x upscaled PNG so the
+// disc's own Chinese glyph layout can be turned into an HD font pack. Enabled
+// only with REIPAN_EXPORT_FONT=1; normally a no-op. Kept dependency-free.
+static float CubicSample(const unsigned char *src, int w, int h,
+                         float x, float y, int ch)
+{
+    // Catmull-Rom in x then y, clamped at edges. Coordinates are source-texel
+    // centers; the caller maps destination centers back into source space.
+    const auto at = [&](int ix, int iy) -> float {
+        ix = std::clamp(ix, 0, w - 1);
+        iy = std::clamp(iy, 0, h - 1);
+        return (float)src[(size_t)(iy * w + ix) * 4 + ch] / 255.0f;
+    };
+    const auto cr = [](float a, float b, float c, float d, float t) -> float {
+        return b + 0.5f * t * (c - a + t * (2.0f * a - 5.0f * b + 4.0f * c - d
+                 + t * (3.0f * (b - c) + d - a)));
+    };
+    const int x0 = (int)std::floor(x), y0 = (int)std::floor(y);
+    const float fx = x - x0, fy = y - y0;
+    float col[4];
+    for (int m = -1; m <= 2; ++m)
+        col[m + 1] = cr(at(x0 - 1, y0 + m), at(x0, y0 + m),
+                        at(x0 + 1, y0 + m), at(x0 + 2, y0 + m), fx);
+    return std::clamp(cr(col[0], col[1], col[2], col[3], fy), 0.0f, 1.0f);
+}
+
+static void ExportFontAtlas(int bank, const unsigned char *rgba, int w, int h)
+{
+    const char *flag = SDL_GetEnvironmentVariable(SDL_GetEnvironment(), "REIPAN_EXPORT_FONT");
+    if (flag == nullptr || SDL_strcmp(flag, "1") != 0)
+        return;
+    ReiPanFonts::Prepare();
+    const std::string &identity = ReiPanFonts::Identity();
+    if (identity.empty())
+        return;
+
+    constexpr int kScale = 4;
+    const int ow = w * kScale, oh = h * kScale;
+    std::vector<unsigned char> out((size_t)ow * oh * 4);
+    for (int y = 0; y < oh; ++y)
+    {
+        const float sy = (y + 0.5f) / kScale - 0.5f;
+        for (int x = 0; x < ow; ++x)
+        {
+            const float sx = (x + 0.5f) / kScale - 0.5f;
+            unsigned char *dst = &out[((size_t)y * ow + x) * 4];
+            for (int ch = 0; ch < 4; ++ch)
+                dst[ch] = (unsigned char)(CubicSample(rgba, w, h, sx, sy, ch) * 255.0f + 0.5f);
+        }
+    }
+
+    char anchor[4096];
+    if (!ReiPan_PathResolveAsset("resources/fonts/LXGWWenKaiGB-OFL.txt", anchor, sizeof(anchor)))
+        return;
+    // anchor ends in .../resources/fonts/<file>; strip back to the fonts dir.
+    std::string base_path(anchor);
+    const size_t slash = base_path.find_last_of("/\\");
+    if (slash != std::string::npos)
+        base_path.resize(slash + 1);
+    const std::string dir = base_path + identity + "/";
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(dir), ec);
+    SDL_Surface *surface = SDL_CreateSurfaceFrom(ow, oh, SDL_PIXELFORMAT_RGBA32,
+                                                 out.data(), ow * 4);
+    if (surface == nullptr)
+        return;
+    const std::string path = dir + "hd_texture_font_" + std::to_string(bank) + ".png";
+    if (!SDL_SavePNG(surface, path.c_str()))
+        LogSdlError("SDL_SavePNG(font export)");
+    else
+        SDL_Log("ReiPan: exported HD font bank %d (%dx%d) -> %s", bank, ow, oh, path.c_str());
+    SDL_DestroySurface(surface);
+}
+}  // namespace
+
 void ReiPan_RendererCacheFontAtlas(int bank, const sceGsTex0 *tex0)
 {
     if (bank < 0 || bank >= 10 || tex0 == nullptr)
@@ -14690,6 +14770,7 @@ void ReiPan_RendererCacheFontAtlas(int bank, const sceGsTex0 *tex0)
         return;
     atlas.width = 1 << tex0->TW;
     atlas.height = 1 << tex0->TH;
+    ExportFontAtlas(bank, rgba, atlas.width, atlas.height);
     atlas.texture = CreateTexture(atlas.width, atlas.height, rgba);
 }
 #endif
