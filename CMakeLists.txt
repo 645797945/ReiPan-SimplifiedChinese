@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReiPan-SimplifiedChinese VERSION 0.1.0 LANGUAGES CXX)
+project(ReiPan-SimplifiedChinese VERSION 0.1.1 LANGUAGES CXX)
 
 set(REIPAN_RELEASE_VERSION "${PROJECT_VERSION} beta")
 set(REIPAN_PROJECT_AUTHOR "kasumi-ko (霞詩@bilibili)")

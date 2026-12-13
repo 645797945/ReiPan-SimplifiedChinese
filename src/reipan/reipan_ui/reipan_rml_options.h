@@ -5,9 +5,9 @@
  * The options screen, in RmlUi: the game's own Options and the port's
  * settings on one page, in place of phase 7's screens (outgame/option*.c).
  *
- * Sections run across the top -- Game, Display, Graphics, Audio and Controls
- * -- and each is a column of rows: a choice (left / right steps it), a slider
- * (left / right moves it, the mouse can drag it) or an action.  Up / down move
+ * Sections run across the top. Rows can be a choice, slider, action or a
+ * binding. Left / right selects a keyboard or controller cell, Enter starts
+ * capture, and Delete or Square clears the current cell. Up / down move
  * the cursor, L1 / R1 (Q / E, Page Up / Down, Tab) change section, Triangle,
  * Circle or Escape backs out.  The mouse does all of it too: hover moves the
  * cursor, the arrows and the slider take clicks, the sections and the prompts

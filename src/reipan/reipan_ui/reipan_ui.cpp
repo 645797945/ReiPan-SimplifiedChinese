@@ -3692,6 +3692,40 @@ void SetPerformanceStats(const PerformanceStats &stats)
     AppendProfilerHistory(stats);
 }
 
+/* Who has the pad.  While the overlay is shown and one of its windows or
+ * menus has focus, the game reads no input, so steering the overlay does not
+ * also walk, turn or press buttons in the game.  Hiding the overlay hands the
+ * pad back at once: it drops the focus and stops ImGui's own pad and key
+ * navigation, so windows left open (the profiler, the speaker test) are only
+ * shown until the overlay comes back. */
+void UpdateOverlayInputHold()
+{
+    ImGuiIO &io = ImGui::GetIO();
+    constexpr ImGuiConfigFlags kNav =
+        ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    static bool was_shown = true;
+    if (g_show_main_menu_bar)
+    {
+        io.ConfigFlags |= kNav;
+    }
+    else
+    {
+        io.ConfigFlags &= ~kNav;
+        if (was_shown)
+        {
+            ImGui::SetWindowFocus(nullptr);
+            ImGui::ClosePopupsExceptModals();
+        }
+    }
+    was_shown = g_show_main_menu_bar;
+
+    const bool focused =
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow) ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId |
+                                        ImGuiPopupFlags_AnyPopupLevel);
+    ReiPan_InputSetOverlaySuppressed(g_show_main_menu_bar && focused ? 1 : 0);
+}
+
 void BeginFrame()
 {
     if (!IsInitialized() || g_frame_started)
@@ -3708,6 +3742,7 @@ void BeginFrame()
     g_frame_rendered = false;
     ReiPan_InputSetUiCapture(ImGui::GetIO().WantCaptureMouse,
                              ImGui::GetIO().WantCaptureKeyboard);
+    UpdateOverlayInputHold();
 }
 
 void Draw()

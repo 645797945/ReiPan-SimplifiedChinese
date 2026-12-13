@@ -211,6 +211,11 @@ int  ReiPan_InputIsSuppressed(void);
 // each is let go; everything else reaches the game at once.
 void ReiPan_InputSetMenuSuppressed(int suppressed);
 
+// The same hold again, raised by the ImGui overlay while it is shown and one of
+// its windows or menus has focus, so steering the overlay with the pad does
+// not also play the game.
+void ReiPan_InputSetOverlaySuppressed(int suppressed);
+
 // What the ImGui overlay wants this frame.  A click or a key it is taking is not
 // the game menus' (reipan_menu_mouse.h).
 void ReiPan_InputSetUiCapture(int wants_mouse, int wants_keyboard);
