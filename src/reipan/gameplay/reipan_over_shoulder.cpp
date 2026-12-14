@@ -196,6 +196,9 @@ int   g_move_src_prev = -1;
 struct ShoulderMovement
 {
     bool sampled = false;
+    // Automatic yaw must not steer a held lateral input around in circles.
+    bool following = false;
+    float move_input = 10.0f;
     bool run_toggle = false;
     bool was_backward = false;
     bool hold_direction = false;
@@ -508,6 +511,7 @@ int UpdateLook()
 
     if (moved)
     {
+        g_movement.following = false;
         g_look_idle = 0;
         g_recenter = 0;
     }
@@ -548,6 +552,7 @@ void UpdateRecenter(const PLYR_WRK *plyr)
         return;
     }
     const float delta = Wrap(plyr->rot[1] - g_yaw);
+    g_movement.following = g_movement.move_input != 10.0f;
     g_yaw = Wrap(g_yaw + delta * TickResponse(kRecenterRate));
     g_pitch += (Deg(g_set.rest_pitch_deg) - g_pitch) * TickResponse(kRecenterRate);
     ClampPitch();
@@ -578,6 +583,7 @@ void AutoFollow(const PLYR_WRK *plyr)
     {
         return;
     }
+    g_movement.following = g_movement.move_input != 10.0f;
     g_yaw = Wrap(g_yaw + delta * TickResponse(kAutoFollowRate));
 }
 
@@ -848,7 +854,7 @@ void UpdateMoveReference(float stock_yaw, int stick_held)
     {
         g_move_latched = 0;
     }
-    if (!g_move_latched)
+    if (!g_move_latched && !g_movement.following)
     {
         g_move_ref = g_movement.hold_direction ? g_movement.turn_start : reference;
     }
@@ -1087,7 +1093,7 @@ void ReiPan_OverShoulderCameraCtrl(void)
     }
 
     // Menu phases can keep CameraMain running while skipping PlayerMain.
-    if (!g_movement.sampled || !FreeToWalk(plyr) || IsLockTblOn(5))
+    if (!g_movement.sampled || !FreeToWalk(plyr))
         g_movement = {};
     g_movement.sampled = false;
     if (PlayerInOrdinaryControl(plyr))
@@ -1147,8 +1153,7 @@ int ReiPan_OverShoulderOwnsMovement(void)
 int ReiPan_OverShoulderMovement(float direction)
 {
     const PLYR_WRK *plyr = Player();
-    if (!g_active || (!g_set.quick_turn && !g_set.l3_run) || g_pivot_owner != plyr ||
-        !FreeToWalk(plyr) || IsLockTblOn(5) || GetSysWrk()->count - g_ctrl_tick > 1u)
+    if (!g_active || g_pivot_owner != plyr || !FreeToWalk(plyr) || GetSysWrk()->count - g_ctrl_tick > 1u)
     {
         g_movement = {};
         return 0;
@@ -1156,6 +1161,21 @@ int ReiPan_OverShoulderMovement(float direction)
 
     g_movement.sampled = true;
     const bool moving = direction != 10.0f;
+    if (!moving || g_guide_ticks > 0 || fabsf(Wrap(direction - g_movement.move_input)) > Deg(35.0f))
+        g_movement.following = false;
+    if (!g_movement.following)
+        g_movement.move_input = direction;
+
+    if (!g_set.quick_turn && !g_set.l3_run)
+        return 0;
+    if (IsLockTblOn(5))
+    {
+        g_movement.run_toggle = false;
+        g_movement.was_backward = false;
+        g_movement.hold_direction = false;
+        g_movement.turn_ticks = 0;
+        return 0;
+    }
     const bool backward = moving && fabsf(direction) >= Deg(135.0f);
     if (!moving || fabsf(Wrap(direction - g_movement.turn_input)) > Deg(35.0f))
         g_movement.hold_direction = false;
@@ -1166,6 +1186,7 @@ int ReiPan_OverShoulderMovement(float direction)
         !g_movement.hold_direction && !g_move_latched && (pad.trg & pad_key[PAD_KEY_02]))
     {
         g_movement.turn_start = g_yaw;
+        g_movement.following = false;
         g_movement.turn_input = direction;
         g_movement.hold_direction = true;
         g_movement.turn_ticks = kQuickTurnTicks;
