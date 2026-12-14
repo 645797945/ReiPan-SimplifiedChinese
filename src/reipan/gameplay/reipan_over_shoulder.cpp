@@ -168,7 +168,7 @@ float g_event_last_pos[3];
 int   g_guide_pending = 0;       // a new shot not looked towards yet
 int   g_guide_ticks = 0;
 float g_guide_yaw = 0.0f;
-float g_guide_pitch = 0.0f;
+float g_guide_target[3];         // world point captured once per event shot
 int   g_recenter = 0;
 
 /* The game's own camera, kept while this one is on screen, so its cameras
@@ -591,44 +591,11 @@ float ViewPitch(float pitch)
     return atan2f(sinf(pitch) + g_set.target_height / kLookDistance, cosf(pitch));
 }
 
-float GuidePitch(float rise, float distance)
-{
-    // At the pivot the raised sight line is already offset by boom * slope.
-    // Invert ViewPitch to recover the orbit angle that aims along that line.
-    const float slope = g_set.target_height / kLookDistance;
-    const float aim = atan2f(rise - g_boom * slope, distance);
-    const float orbit = aim - asinf(slope * cosf(aim));
-    return Clamp(orbit, Deg(kPitchMinDeg), Deg(kPitchMaxDeg));
-}
-
-/* Turn towards `target`, once, unless it is on screen already or too close to
- * the player to be anything but her. */
+/* Keep the subject of this shot even if the scripted camera pans away. */
 void StartGuide(const float target[3])
 {
-    float from[3];
-    TargetPivot(from);
-    const float dx = target[0] - from[0];
-    const float dy = target[1] - from[1];
-    const float dz = target[2] - from[2];
-    const float horiz = sqrtf(dx * dx + dz * dz);
-    if (horiz < kGuideMinDist)
-    {
-        return;
-    }
-    /* Positive pitch looks up, and Y grows down. */
-    const float yaw = atan2f(dx, dz);
-    const float pitch = GuidePitch(-dy, horiz);
-    const float fov = Deg(g_set.fov_deg);
-    if (fabsf(Wrap(yaw - g_yaw)) < fov * kGuideVisibleYaw &&
-        fabsf(ViewPitch(pitch) - ViewPitch(g_pitch)) < fov * kGuideVisiblePitch)
-    {
-        return;
-    }
-    g_guide_yaw = yaw;
-    g_guide_pitch = pitch;
+    memcpy(g_guide_target, target, sizeof(g_guide_target));
     g_guide_ticks = kGuideTicks;
-    g_recenter = 0;
-    g_look_idle = 0;
 }
 
 void UpdateGuide(int player_looked)
@@ -637,18 +604,58 @@ void UpdateGuide(int player_looked)
     {
         return;
     }
-    if (player_looked || g_recenter)
+    if (player_looked || g_recenter || (pad_wrk[0].trg & kPadR3))
     {
         g_guide_ticks = 0;
         return;
     }
-    const float dyaw = Wrap(g_guide_yaw - g_yaw);
-    const float dpitch = g_guide_pitch - g_pitch;
-    g_yaw = Wrap(g_yaw + dyaw * TickResponse(kGuideRate));
-    g_pitch += dpitch * TickResponse(kGuideRate);
+    // The first collision pass decides visibility and supplies the first yaw.
+    if (g_guide_ticks < kGuideTicks)
+        g_yaw = Wrap(g_yaw + Wrap(g_guide_yaw - g_yaw) * TickResponse(kGuideRate));
+}
+
+/* Use this tick's resolved eye, including pivot smoothing, shoulder clearance,
+ * boom hold/recovery and floor/ceiling clamps. Adjust the sight line here and
+ * let the next collision pass place the boom at the new pitch. */
+void AimGuide(const float eye[3], const float shoulder[3], float allowed)
+{
+    const float dx = g_guide_target[0] - g_pivot[0];
+    const float dz = g_guide_target[2] - g_pivot[2];
+    const float distance = sqrtf(dx * dx + dz * dz);
+    if (distance < kGuideMinDist)
+    {
+        g_guide_ticks = 0;
+        return;
+    }
+    // Resolve the lateral offset of the shoulder along the new heading.
+    const float side = (shoulder[0] - g_pivot[0]) * cosf(g_yaw) -
+                       (shoulder[2] - g_pivot[2]) * sinf(g_yaw);
+    g_guide_yaw = atan2f(dx, dz) - asinf(Clamp(side / distance, -1.0f, 1.0f));
+    const float eye_dx = g_guide_target[0] - eye[0];
+    const float eye_dz = g_guide_target[2] - eye[2];
+    const float yaw_error = fabsf(Wrap(atan2f(eye_dx, eye_dz) - g_yaw));
+    const float horizontal = hypotf(eye_dx, eye_dz);
+    const float aim = atan2f(eye[1] - g_guide_target[1], horizontal);
+    if (g_guide_ticks == kGuideTicks)
+    {
+        const float fov = Deg(g_set.fov_deg);
+        if (yaw_error < fov * kGuideVisibleYaw &&
+            fabsf(aim - ViewPitch(g_pitch)) < fov * kGuideVisiblePitch)
+        {
+            g_guide_ticks = 0;
+            return;
+        }
+        g_look_idle = 0;
+    }
+
+    // Invert ViewPitch for the angle from the resolved eye to the subject.
+    const float pitch = aim - asinf(g_set.target_height / kLookDistance * cosf(aim));
+    g_pitch += (Clamp(pitch, Deg(kPitchMinDeg), Deg(kPitchMaxDeg)) - g_pitch) * TickResponse(kGuideRate);
     ClampPitch();
     g_guide_ticks--;
-    if (fabsf(dyaw) < Deg(kGuideDoneDeg) && fabsf(dpitch) < Deg(kGuideDoneDeg))
+    if (g_blend == 0 && g_boom_hold == 0 && fabsf(allowed - g_boom) < 0.05f &&
+        fabsf(Wrap(g_guide_yaw - g_yaw)) < Deg(kGuideDoneDeg) &&
+        yaw_error < Deg(kGuideDoneDeg) && fabsf(aim - ViewPitch(g_pitch)) < Deg(kGuideDoneDeg))
     {
         g_guide_ticks = 0;
     }
@@ -767,6 +774,12 @@ void BuildCamera(float out_p[3], float out_i[3])
     /* Above the floor and under the ceiling whatever the pitch. */
     out_p[1] = Clamp(out_p[1], plyr->pos[1] - kMaxHeight,
                      plyr->pos[1] - kMinHeight);
+
+    if (g_guide_ticks > 0)
+    {
+        AimGuide(out_p, start, allowed);
+        Forward(forward);
+    }
 
     for (int i = 0; i < 3; i++)
     {
@@ -1095,11 +1108,10 @@ void ReiPan_OverShoulderCameraCtrl(void)
             g_look_idle++;
         }
     }
-    g_debug.guiding = g_guide_ticks > 0;
-
     float p[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float t[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     BuildCamera(p, t);
+    g_debug.guiding = g_guide_ticks > 0;
     ApplyBlend(p, t);
 
     /* The sound listener's velocity is taken from the camera's last

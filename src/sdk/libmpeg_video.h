@@ -40,7 +40,7 @@ int  ReiPanMpegVideoStarved(void);
 /* Decode one picture into `rgb32` as 16x16 RGBA32 macroblocks in Y-first
  * order, `qwc` of them at most.  Returns 1 if a picture was produced -- 0
  * means "not yet", either because none is due or because the stream has not
- * delivered enough, and is not an error. */
+ * delivered enough. A negative result reports decoder initialization failure. */
 int  ReiPanMpegVideoGetPicture(sceMpeg *mp, sceIpuRGB32 *rgb32, int qwc);
 
 #ifdef __cplusplus

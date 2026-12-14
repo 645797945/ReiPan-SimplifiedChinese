@@ -11,6 +11,7 @@
 #include "../reipan_ui/reipan_ui.h"
 #include "main/gphase.h"
 #include "system/os/system.h"           // GetFrameTimeScale
+#include "system/pad/pad_ctrl.h"        // IsPadLocked
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
@@ -19,8 +20,8 @@
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_timer.h>
 
-#include <bitset>
 #include <string.h>
 
 // Where an analog trigger starts counting as a button press.  Also the default
@@ -121,16 +122,24 @@ static int s_ui_wants_keyboard;
 static bool s_key_pending[SDL_SCANCODE_COUNT];
 static bool s_key_sample[SDL_SCANCODE_COUNT];
 
-// A complete tap between pad reads must serve every binding and its pressure
-// byte for the same read. Keep physical SDL buttons until the next poll.
-static std::bitset<SDL_GAMEPAD_BUTTON_COUNT> s_pad_pending;
-static std::bitset<SDL_GAMEPAD_BUTTON_COUNT> s_pad_sample;
+// Button transitions alternate, so their count and the last delivered level
+// suffice. PadReadFunc needs a released sample between two presses.
+struct GamepadButtonState
+{
+    bool down;
+    bool mismatch;
+    unsigned pending;
+    Uint64 resynced_at;
+};
+static GamepadButtonState s_pad_buttons[SDL_GAMEPAD_BUTTON_COUNT];
+static bool s_pad_sample_valid;
 static bool s_window_focused = true;
 
 static void ClearGamepadTaps()
 {
-    s_pad_pending.reset();
-    s_pad_sample.reset();
+    for (auto &button : s_pad_buttons)
+        button = {};
+    s_pad_sample_valid = false;
 }
 
 static bool AcceptGamepadTaps()
@@ -138,8 +147,73 @@ static bool AcceptGamepadTaps()
     constexpr int kStoryNormal = 32;
     const GPHASE_CTRL *phase = GetGPhaseCtrl();
     return s_window_focused && !s_suppressed && !ReiPanUi::MainMenuBarVisible() &&
+           !IsPadLocked(0) && phase->next == -1 &&
            phase->now == kStoryNormal && phase->leaf != nullptr &&
            phase->leaf->id == kStoryNormal && phase->leaf->state == GPHASE_STATE_RUN;
+}
+
+static void QueueGamepadButton(const SDL_GamepadButtonEvent &event)
+{
+    auto &button = s_pad_buttons[event.button];
+    if (event.timestamp != 0 && event.timestamp <= button.resynced_at)
+        return;
+
+    const bool down = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    if (!s_pad_sample_valid && button.pending == 0)
+        button.down = !down;
+
+    const bool last = button.down != ((button.pending & 1u) != 0);
+    if (last == down)
+        return;
+
+    // Bound the delay to four taps. Drop a whole pair on overflow so the
+    // final level still agrees with the last event, including a held press.
+    constexpr unsigned kMaxEdges = 8;
+    if (button.pending == kMaxEdges)
+        button.pending -= 2;
+    ++button.pending;
+}
+
+static void SampleGamepadButtons()
+{
+    if (!s_gamepad || !AcceptGamepadTaps())
+    {
+        ClearGamepadTaps();
+        return;
+    }
+
+    // SDL's main thread can update the live level before forwarding its
+    // events. Drain queued edges first, then allow one poll for late events.
+    for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
+    {
+        auto &button = s_pad_buttons[i];
+        if (button.pending != 0)
+        {
+            button.down = !button.down;
+            --button.pending;
+            button.mismatch = false;
+            continue;
+        }
+
+        const Uint64 poll_time = button.mismatch ? SDL_GetTicksNS() : 0;
+        const bool live = SDL_GetGamepadButton(s_gamepad, (SDL_GamepadButton)i);
+        if (!s_pad_sample_valid || live == button.down)
+        {
+            button.down = live;
+            button.mismatch = false;
+        }
+        else if (button.mismatch)
+        {
+            // Recover a missed release or press. Ignore older events that
+            // would replay the same transition after this correction.
+            button.down = live;
+            button.mismatch = false;
+            button.resynced_at = poll_time;
+        }
+        else
+            button.mismatch = true;
+    }
+    s_pad_sample_valid = true;
 }
 
 // Buttons that were down when the last suppression ended, one bit per logical
@@ -194,10 +268,10 @@ static int SourceMagnitude(const ReiPan_InputSource *src, const bool *keys)
         {
             return 0;
         }
-        return (s_pad_sample[src->code] ||
-                SDL_GetGamepadButton(s_gamepad, (SDL_GamepadButton)src->code))
-                   ? REIPAN_SRC_FULL
-                   : 0;
+        if (s_pad_sample_valid)
+            return s_pad_buttons[src->code].down ? REIPAN_SRC_FULL : 0;
+        return SDL_GetGamepadButton(s_gamepad, (SDL_GamepadButton)src->code)
+                   ? REIPAN_SRC_FULL : 0;
 
     case REIPAN_SRC_PAD_AXIS:
         if (s_gamepad == 0)
@@ -539,9 +613,10 @@ void ReiPan_InputGamepadEvent(const SDL_Event &event)
             ClearGamepadTaps();
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
         if (s_gamepad && event.gbutton.which == SDL_GetGamepadID(s_gamepad) &&
             event.gbutton.button < SDL_GAMEPAD_BUTTON_COUNT && AcceptGamepadTaps())
-            s_pad_pending.set(event.gbutton.button);
+            QueueGamepadButton(event.gbutton);
         break;
     }
 }
@@ -866,11 +941,7 @@ void ReiPan_InputUpdate(void)
     memset(s_key_pending, 0, sizeof(s_key_pending));
     SelectGamepad();
     ReplayPromptDevice();
-    // A menu or a load may have started since the event arrived.
-    s_pad_sample.reset();
-    if (s_pad_pending.any() && AcceptGamepadTaps())
-        s_pad_sample = s_pad_pending;
-    s_pad_pending.reset();
+    SampleGamepadButtons();
     ReiPan_MenuMousePoll();
     ReiPan_GameMousePoll();     /* after the menus: they have the mouse first */
     ReiPan_GyroPoll();
