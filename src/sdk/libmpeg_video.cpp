@@ -80,6 +80,8 @@ struct MpegVideo
     /* The elementary stream as it arrives, and how far the parser has got. */
     std::vector<unsigned char> es;
     size_t                     es_read = 0;
+    bool                       input_ended = false;
+    bool                       drain_sent = false;
 
     /* Pacing: nanoseconds per picture, and when the next one is due. */
     double  frame_ns   = 0.0;
@@ -225,19 +227,22 @@ bool DecodeOne(AVFrame *dst)
 {
     for (;;)
     {
-        if (avcodec_receive_frame(g_video.ctx, dst) == 0)
+        const int received = avcodec_receive_frame(g_video.ctx, dst);
+        if (received == 0)
             return true;
-
-        if (g_video.es_read >= g_video.es.size())
+        if (received == AVERROR_EOF || g_video.drain_sent)
             return false;
 
         unsigned char *out      = nullptr;
         int            out_size = 0;
         const size_t   avail    = g_video.es.size() - g_video.es_read;
+        if (avail == 0 && !g_video.input_ended)
+            return false;
 
+        // Only the PSS end marker lets us finish the parser's final packet.
         const int used = av_parser_parse2(
             g_video.parser, g_video.ctx, &out, &out_size,
-            g_video.es.data() + g_video.es_read, (int)avail,
+            avail ? g_video.es.data() + g_video.es_read : nullptr, (int)avail,
             AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
 
         if (used < 0)
@@ -250,6 +255,13 @@ bool DecodeOne(AVFrame *dst)
             g_video.pkt->data = out;
             g_video.pkt->size = out_size;
             avcodec_send_packet(g_video.ctx, g_video.pkt);
+        }
+        else if (avail == 0)
+        {
+            // Release delayed MPEG-2 pictures one at a time on the usual clock.
+            if (avcodec_send_packet(g_video.ctx, nullptr) < 0)
+                return false;
+            g_video.drain_sent = true;
         }
         else if (used == 0)
         {
@@ -286,6 +298,8 @@ void ReiPanMpegVideoReset(void)
     g_video.sws_h      = 0;
     g_video.es.clear();
     g_video.es_read    = 0;
+    g_video.input_ended = false;
+    g_video.drain_sent = false;
     g_video.frame_ns   = 0.0;
     g_video.next_due   = 0.0;
     g_video.have_first = false;
@@ -312,6 +326,13 @@ void ReiPanMpegVideoFeed(const u_char *data, u_int len)
         return;
 
     g_video.es.insert(g_video.es.end(), data, data + len);
+    g_video.starved = false;
+}
+
+void ReiPanMpegVideoEndInput(void)
+{
+    g_video.input_ended = true;
+    g_video.starved = false;
 }
 
 void ReiPanMpegVideoSetRate(int frame_rate_code)
@@ -458,6 +479,7 @@ int ReiPanMpegVideoGetPicture(sceMpeg *mp, sceIpuRGB32 *rgb32, int qwc)
 
 void ReiPanMpegVideoReset(void) {}
 void ReiPanMpegVideoFeed(const u_char *data, u_int len) { (void)data; (void)len; }
+void ReiPanMpegVideoEndInput(void) {}
 int  ReiPanMpegVideoPending(void) { return 0; }
 int  ReiPanMpegVideoStarved(void) { return 1; }
 void ReiPanMpegVideoSetRate(int frame_rate_code) { (void)frame_rate_code; }

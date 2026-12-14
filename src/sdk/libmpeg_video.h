@@ -21,6 +21,7 @@ void ReiPanMpegVideoReset(void);
 
 /* Elementary-stream bytes, as sceMpegDemuxPss() separates them out. */
 void ReiPanMpegVideoFeed(const u_char *data, u_int len);
+void ReiPanMpegVideoEndInput(void);
 
 /* The stream's own rate, from the sequence header's frame_rate_code.  Only the
  * first call counts; it is what paces the decode. */

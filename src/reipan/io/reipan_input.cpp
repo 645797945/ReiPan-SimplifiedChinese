@@ -8,6 +8,8 @@
 #include "reipan_paths.h"
 #include "../reipan_config.h"
 #include "../os/reipan_host.h"
+#include "../reipan_ui/reipan_ui.h"
+#include "main/gphase.h"
 #include "system/os/system.h"           // GetFrameTimeScale
 
 #include <SDL3/SDL_events.h>
@@ -18,6 +20,7 @@
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_stdinc.h>
 
+#include <bitset>
 #include <string.h>
 
 // Where an analog trigger starts counting as a button press.  Also the default
@@ -118,6 +121,27 @@ static int s_ui_wants_keyboard;
 static bool s_key_pending[SDL_SCANCODE_COUNT];
 static bool s_key_sample[SDL_SCANCODE_COUNT];
 
+// A complete tap between pad reads must serve every binding and its pressure
+// byte for the same read. Keep physical SDL buttons until the next poll.
+static std::bitset<SDL_GAMEPAD_BUTTON_COUNT> s_pad_pending;
+static std::bitset<SDL_GAMEPAD_BUTTON_COUNT> s_pad_sample;
+static bool s_window_focused = true;
+
+static void ClearGamepadTaps()
+{
+    s_pad_pending.reset();
+    s_pad_sample.reset();
+}
+
+static bool AcceptGamepadTaps()
+{
+    constexpr int kStoryNormal = 32;
+    const GPHASE_CTRL *phase = GetGPhaseCtrl();
+    return s_window_focused && !s_suppressed && !ReiPanUi::MainMenuBarVisible() &&
+           phase->now == kStoryNormal && phase->leaf != nullptr &&
+           phase->leaf->id == kStoryNormal && phase->leaf->state == GPHASE_STATE_RUN;
+}
+
 // Buttons that were down when the last suppression ended, one bit per logical
 // button: each reads as released until it is let go, so the press that closed
 // a menu does not reach the game.  See ApplySuppression().
@@ -166,11 +190,12 @@ static int SourceMagnitude(const ReiPan_InputSource *src, const bool *keys)
         return KeyDown(keys, src->code) ? REIPAN_SRC_FULL : 0;
 
     case REIPAN_SRC_PAD_BUTTON:
-        if (s_gamepad == 0)
+        if (s_gamepad == nullptr || src->code < 0 || src->code >= SDL_GAMEPAD_BUTTON_COUNT)
         {
             return 0;
         }
-        return SDL_GetGamepadButton(s_gamepad, (SDL_GamepadButton)src->code)
+        return (s_pad_sample[src->code] ||
+                SDL_GetGamepadButton(s_gamepad, (SDL_GamepadButton)src->code))
                    ? REIPAN_SRC_FULL
                    : 0;
 
@@ -282,6 +307,7 @@ static int AbsInt(int x)
 
 static void CloseGamepad(void)
 {
+    ClearGamepadTaps();
     if (s_gamepad != 0)
     {
         ReiPan_HapticsSetGamepad(0);    /* stops the motors, so while it is open */
@@ -491,6 +517,32 @@ static void AdvanceStickRamps(void)
                 s_stick_ramp[i] = target;
             }
         }
+    }
+}
+
+void ReiPan_InputGamepadEvent(const SDL_Event &event)
+{
+    switch (event.type)
+    {
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        s_window_focused = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+        ClearGamepadTaps();
+        break;
+    case SDL_EVENT_KEY_DOWN:
+        if (event.key.scancode == SDL_SCANCODE_F1 && !event.key.repeat)
+            ClearGamepadTaps();
+        break;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+    case SDL_EVENT_GAMEPAD_REMAPPED:
+        if (s_gamepad && event.gdevice.which == SDL_GetGamepadID(s_gamepad))
+            ClearGamepadTaps();
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        if (s_gamepad && event.gbutton.which == SDL_GetGamepadID(s_gamepad) &&
+            event.gbutton.button < SDL_GAMEPAD_BUTTON_COUNT && AcceptGamepadTaps())
+            s_pad_pending.set(event.gbutton.button);
+        break;
     }
 }
 
@@ -814,6 +866,11 @@ void ReiPan_InputUpdate(void)
     memset(s_key_pending, 0, sizeof(s_key_pending));
     SelectGamepad();
     ReplayPromptDevice();
+    // A menu or a load may have started since the event arrived.
+    s_pad_sample.reset();
+    if (s_pad_pending.any() && AcceptGamepadTaps())
+        s_pad_sample = s_pad_pending;
+    s_pad_pending.reset();
     ReiPan_MenuMousePoll();
     ReiPan_GameMousePoll();     /* after the menus: they have the mouse first */
     ReiPan_GyroPoll();
@@ -1139,6 +1196,7 @@ int ReiPan_InputSetButtonBinding(int button,
         return 0;
     }
     EnsureBindings();
+    ClearGamepadTaps();
     s_buttons[button] = *in;
     return 1;
 }
@@ -1161,6 +1219,7 @@ int ReiPan_InputSetStickBinding(int stick, const ReiPan_InputStickBinding *in)
         return 0;
     }
     EnsureBindings();
+    ClearGamepadTaps();
     s_sticks[stick] = *in;
 
     // A stick whose keys just moved should not keep the deflection the old
@@ -1183,6 +1242,7 @@ static void ApplySuppression(void)
     // suppression does not hand the game a stick that is still pushed over.
     if (s_suppressed != 0)
     {
+        ClearGamepadTaps();
         ReiPan_InputClearKeyboard();
         return;
     }
@@ -1254,6 +1314,7 @@ int ReiPan_InputMenuKeysFree(void)
 
 void ReiPan_InputResetBindings(void)
 {
+    ClearGamepadTaps();
     memcpy(s_buttons, s_default_buttons, sizeof(s_buttons));
     memcpy(s_sticks, s_default_sticks, sizeof(s_sticks));
     memset(s_stick_ramp, 0, sizeof(s_stick_ramp));

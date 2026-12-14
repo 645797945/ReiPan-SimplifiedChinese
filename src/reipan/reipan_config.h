@@ -229,6 +229,13 @@ typedef struct ReiPan_ConfigCamera
     float fov;               /* degrees, vertical                           */
     float sensitivity;
     float smoothing;
+    int   quick_turn;
+    int   l3_run;
+    float turn_speed_deg;
+    float rest_pitch_deg;
+    float stick_yaw_speed;
+    float stick_pitch_speed;
+    float target_height;
 } ReiPan_ConfigCamera;
 
 /*

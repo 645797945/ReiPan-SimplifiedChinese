@@ -4272,6 +4272,8 @@ void PumpEvents()
     while (ReiPan_HostPollEvent(&event))
     {
         NoteCursorActivity(event);
+        if (event.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+            ReiPan_InputGamepadEvent(event);
         if (ReiPanRmlOptions::CaptureBindingEvent(event))
         {
             ReiPan_InputPromptEvent(&event);
@@ -4280,6 +4282,8 @@ void PumpEvents()
         const bool overlay_handled = ReiPanUi::ProcessEvent(&event);
         const int menu_handled = ReiPan_MenuMouseEvent(&event, ReiPan_InputMenuPointerFree(),
                                                        ReiPan_InputMenuKeysFree());
+        if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !overlay_handled && !menu_handled)
+            ReiPan_InputGamepadEvent(event);
         // A tap may begin and end between two 30 Hz pad reads.
         if (!menu_handled && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
             (event.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0)

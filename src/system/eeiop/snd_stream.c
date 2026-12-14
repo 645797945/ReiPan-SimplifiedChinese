@@ -32,7 +32,7 @@
 #include <stdlib.h>                     // abort
 #include <string.h>                     // memcpy, memset
 
-#include "sdk/iop_voice.h"             // ReiPan_VoiceGetSamplePosition
+#include "sdk/iop_voice.h"             // ReiPan_VoiceGetCaptionPosition
 #include "system/eeiop/cddat.h"         // GetFileStartSector, GetFileSize
 #include "system/eeiop/ee_iop.h"        // iopCommandRegister, GetStreamWrkRet, CheckEndPointThrough
 #include "system/eeiop/fileload.h"      // FileLoadReqEE, FileLoadIsEnd, FileLoadCancel
@@ -717,7 +717,7 @@ bool SndStreamGetCaptionPosition(int slot, int *file, int *milliseconds)
     if (wrk.status != ST_STREAM_PLAYING || !wrk.header_ready || rate <= 0 || wrk.s.nchannel <= 0)
         return false;
 
-    const long long samples = ReiPan_VoiceGetSamplePosition(wrk.p.attr[0].core, wrk.p.voice[0]);
+    const long long samples = ReiPan_VoiceGetCaptionPosition(wrk.p.attr[0].core, wrk.p.voice[0]);
     if (samples < 0)
         return false;
 

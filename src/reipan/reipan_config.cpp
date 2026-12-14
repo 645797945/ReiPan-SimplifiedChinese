@@ -162,6 +162,13 @@ static constexpr ReiPan_Config kDefaultConfig = {
         /* .fov               = */ 60.0f,
         /* .sensitivity       = */ 1.0f,
         /* .smoothing         = */ 0.3f,
+        /* .quick_turn        = */ 0,
+        /* .l3_run            = */ 0,
+        /* .turn_speed_deg    = */ 9.7f,
+        /* .rest_pitch_deg    = */ -8.0f,
+        /* .stick_yaw_speed   = */ 1.0f,
+        /* .stick_pitch_speed = */ 1.0f,
+        /* .target_height     = */ 0.0f,
     },
     /* .mouse = */ {
         /* MikuPan's: look on, right raises the Camera Obscura while held,
@@ -1484,6 +1491,13 @@ static void ConfigLoadOnce(void)
     ReadFloat("over_shoulder_camera", "fov", &cam->fov);
     ReadFloat("over_shoulder_camera", "sensitivity", &cam->sensitivity);
     ReadFloat("over_shoulder_camera", "smoothing", &cam->smoothing);
+    ReadInt("over_shoulder_camera", "quick_turn", &cam->quick_turn);
+    ReadInt("over_shoulder_camera", "l3_run", &cam->l3_run);
+    ReadFloat("over_shoulder_camera", "turn_speed_deg", &cam->turn_speed_deg);
+    ReadFloat("over_shoulder_camera", "rest_pitch_deg", &cam->rest_pitch_deg);
+    ReadFloat("over_shoulder_camera", "stick_yaw_speed", &cam->stick_yaw_speed);
+    ReadFloat("over_shoulder_camera", "stick_pitch_speed", &cam->stick_pitch_speed);
+    ReadFloat("over_shoulder_camera", "target_height", &cam->target_height);
 
     ReiPan_ConfigMouse *mouse = &reipan_config.mouse;
     ReadInt("mouse", "look", &mouse->look);
@@ -1562,7 +1576,7 @@ namespace
 std::string BuildCameraSection()
 {
     const ReiPan_ConfigCamera *c = &reipan_config.camera;
-    char text[2048];
+    char text[4096];
     std::snprintf(
         text, sizeof(text),
         "\n[over_shoulder_camera]\n"
@@ -1601,13 +1615,26 @@ std::string BuildCameraSection()
         "; Right-stick speed, 0.25..3.\n"
         "sensitivity = %.2f\n"
         "; How far the camera lags her movement, 0 (rigid)..0.8.\n"
-        "smoothing = %.2f\n",
+        "smoothing = %.2f\n"
+        "; Turn around by pressing run while moving backwards.\n"
+        "quick_turn = %d\n"
+        "; L3 run: 0 off, 1 hold, 2 toggle.\n"
+        "l3_run = %d\n"
+        "turn_speed_deg = %.1f\n"
+        "rest_pitch_deg = %.1f\n"
+        "; Right stick multipliers, applied after sensitivity.\n"
+        "stick_yaw_speed = %.2f\n"
+        "stick_pitch_speed = %.2f\n"
+        "; Vertical offset from the original point of interest.\n"
+        "target_height = %.2f\n",
         c->over_shoulder, c->side_left, c->collision, c->auto_follow,
         c->invert_y,
         c->scare_camera == REIPAN_OTS_SCARE_ORIGINAL ? "original"
             : c->scare_camera == REIPAN_OTS_SCARE_OFF ? "off" : "guided",
         (double)c->distance, (double)c->height, (double)c->side,
-        (double)c->fov, (double)c->sensitivity, (double)c->smoothing);
+        (double)c->fov, (double)c->sensitivity, (double)c->smoothing,
+        c->quick_turn, c->l3_run, c->turn_speed_deg, c->rest_pitch_deg,
+        c->stick_yaw_speed, c->stick_pitch_speed, c->target_height);
     return text;
 }
 
@@ -2163,6 +2190,13 @@ void ReiPan_ConfigApply(void)
     ots.fov_deg = c->fov;
     ots.sensitivity = c->sensitivity;
     ots.smoothing = c->smoothing;
+    ots.quick_turn = c->quick_turn;
+    ots.l3_run = c->l3_run;
+    ots.turn_speed_deg = c->turn_speed_deg;
+    ots.rest_pitch_deg = c->rest_pitch_deg;
+    ots.stick_yaw_speed = c->stick_yaw_speed;
+    ots.stick_pitch_speed = c->stick_pitch_speed;
+    ots.target_height = c->target_height;
     ReiPan_OverShoulderSetSettings(&ots);
 
     const ReiPan_ConfigMouse *m = &reipan_config.mouse;
@@ -2270,6 +2304,13 @@ void ReiPan_ConfigCapture(void)
     c->fov = ots.fov_deg;
     c->sensitivity = ots.sensitivity;
     c->smoothing = ots.smoothing;
+    c->quick_turn = ots.quick_turn;
+    c->l3_run = ots.l3_run;
+    c->turn_speed_deg = ots.turn_speed_deg;
+    c->rest_pitch_deg = ots.rest_pitch_deg;
+    c->stick_yaw_speed = ots.stick_yaw_speed;
+    c->stick_pitch_speed = ots.stick_pitch_speed;
+    c->target_height = ots.target_height;
 
     ReiPan_GameMouseSettings gm;
     ReiPan_GameMouseGetSettings(&gm);

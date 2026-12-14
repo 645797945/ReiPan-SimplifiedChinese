@@ -128,6 +128,7 @@ typedef struct
     s16      interp[4];             /* resampler window, interp[3] newest     */
     u_int    phase;                 /* 0..0xfff between interp[1] and [2]     */
     u_long   source_samples;
+    u_long   caption_samples;
 
     u_short  voll, volr;
     u_short  pitch;
@@ -856,6 +857,7 @@ static void KeyOnUnlocked(IopVoice *v)
     memset(v->interp, 0, sizeof(v->interp));
     v->phase = 4u * (u_int)PITCH_ONE;
     v->source_samples = 0;
+    v->caption_samples = 0;
 
     v->playing = 1;
     FillAdpcmHeader(v);
@@ -1151,14 +1153,26 @@ u_int ReiPan_VoiceGetNowAddr(int core, int voice)
     return adrs;
 }
 
-long long ReiPan_VoiceGetSamplePosition(int core, int voice)
+long long ReiPan_VoiceGetCaptionPosition(int core, int voice)
 {
     if (!voice_ready)
         return -1;
 
     LockVoices();
     IopVoice *v = VoiceAt(core, voice);
-    const long long samples = v != nullptr && VoiceSounding(v) ? (long long)v->source_samples : -1;
+    long long samples = -1;
+    if (v != nullptr && VoiceSounding(v))
+    {
+        // Read the mixer position and its queued stereo S16 frames together.
+        // Convert back to source samples using the same step as VoiceNextOutputSample.
+        const int queued = out_stream ? SDL_GetAudioStreamQueued(out_stream) : 0;
+        const long long frames = queued > 0 ? queued / (2 * sizeof(s16)) : 0;
+        const int step = v->pitch ? v->pitch : PITCH_ONE;
+        const long long heard = (long long)v->source_samples - frames * step / PITCH_ONE;
+        if (heard > (long long)v->caption_samples)
+            v->caption_samples = (u_long)heard;
+        samples = (long long)v->caption_samples;
+    }
     UnlockVoices();
     return samples;
 }

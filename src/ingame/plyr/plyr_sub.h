@@ -132,7 +132,7 @@ float PlyrGetStickAngle(void);          // 10.0: none
 u_int PlyrGetDpadDir(u_char mode);      // 0 up, 2 right, 4 down, 6 left (odd: diagonals), 0xff none
 float PlyrGetFinderStickAngle(void);    // 10.0: none
 void  PlyrMoveUpdate(void);             // PlayerMain: the frame's move and turn applied
-int   PlyrMoveSpeedCtrl(float angle);   // flags2 bits 0..3 (1 run, 2 walk); 1: the run button chose; angle unused
+int   PlyrMoveSpeedCtrl(float angle, int stick_run = 0); // flags2 bits 0..3 (1 run, 2 walk)
 void  PlyrTurnStart(float dir, PLYR_WRK *plyr);    // the turn towards dir (flags2 0x400..0x20000)
 void  PlyrMapCamChgClear(void);         // PlyrMapCamCheck outside mode 0
 void  PlyrTurnCtrl(PLYR_WRK *plyr);

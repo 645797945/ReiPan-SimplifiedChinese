@@ -291,6 +291,8 @@ static int DemuxOnePacket(sceMpeg *mp, const void *buff)
 
     if (id == PES_ID_END)
     {
+        if (!mpeg_end)
+            ReiPanMpegVideoEndInput();
         mpeg_end = 1;
         return 4;
     }
