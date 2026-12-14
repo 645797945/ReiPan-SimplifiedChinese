@@ -284,7 +284,11 @@ typedef struct ReiPan_Config
     ReiPan_ConfigRumble   rumble;
     int overlay_menu_bar;    /* the overlay's bar is up (F1), [overlay]     */
     int finder_dpad_mode;    /* ReiPan_FinderDpadMode, [input] */
+    int left_stick_deadzone;  /* Physical stick radius in percent, [input] */
+    int right_stick_deadzone;
 } ReiPan_Config;
+
+#define REIPAN_STICK_DEADZONE_MAX 50
 
 enum ReiPan_FinderDpadMode
 {

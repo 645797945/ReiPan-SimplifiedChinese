@@ -16,6 +16,7 @@
 #include "graphics/motion/anicode.h"    // B2D_HOOK_REC, B2dSetHookList, YesNoSetMsg, YesNoSetSel, SetCurColorPacked, SetDefaultGsDrawState
 #include "ingame/menu/anim_2d.h"        // LayoutAnim*
 #include "outgame/save_info_disp.h"     // SaveInfo*
+#include "reipan/save/reipan_save_pages.h"
 #include "save_load/prg/game_data_save.h"  // mc_save_wrk
 #include "system/b2d/B2dCtl.h"          // B2dCtlFindItem, B2dCtlSetItemHook, B2dGetDrawItem
 #include "system/b2d/B2dGridSpr.h"      // B2D_GRID_SPR
@@ -111,8 +112,8 @@ static void SaveScrFadeReset(void)
 }
 
 // A slot fades in (0x10 a frame) while McSaveGame has read it, and is 0
-// otherwise. Unlike the load screen the fades hold in the steps that hide
-// the slots (5, 14, 15, 17), and in step 9 the chosen slot fades out
+// otherwise. Reset the fades when loading a page and hold them during
+// errors or a single-slot reload. In step 9 the chosen slot fades out
 // before it is written (McSaveGame waits on SaveScrIsSlotFadedOut).
 // FF3 0x00132148.
 static void SaveScrFadeUpdate(void)
@@ -121,7 +122,10 @@ static void SaveScrFadeUpdate(void)
     {
         switch (mc_save_wrk.step)
         {
+        case MGS_STEP_SNAP_LOAD_INIT:
         case MGS_STEP_SNAP_LOAD_WAIT:
+            SaveScrFadeReset();
+            return;
         case MGS_STEP_ERROR_INIT:
         case MGS_STEP_ERROR_WAIT:
         case MGS_STEP_RELOAD_WAIT:
@@ -157,7 +161,7 @@ static void SaveScrFadeUpdate(void)
     }
 }
 
-// Steps 5, 14 and 15 hide every slot, step 17 the chosen one.
+// Steps 4, 5, 14 and 15 hide every slot, step 17 the chosen one.
 // FF3 0x00132270.
 static int SaveScrIsSlotShown(int slot)
 {
@@ -165,8 +169,8 @@ static int SaveScrIsSlotShown(int slot)
     {
         int step = mc_save_wrk.step;
 
-        if (step == MGS_STEP_SNAP_LOAD_WAIT || step == MGS_STEP_ERROR_INIT
-            || step == MGS_STEP_ERROR_WAIT)
+        if (step == MGS_STEP_SNAP_LOAD_INIT || step == MGS_STEP_SNAP_LOAD_WAIT
+            || step == MGS_STEP_ERROR_INIT || step == MGS_STEP_ERROR_WAIT)
             return 0;
         if (step == MGS_STEP_RELOAD_WAIT && slot == mc_save_wrk.slot)
             return 0;
@@ -246,8 +250,7 @@ static void SaveScrSetThumbHooks(void)
     }
 }
 
-// Item "slot_M": memory card slot 1, centred. Unlike the load screen's
-// twin the alpha is not faded.
+// Item "slot_M": the current save page, centred.
 // FF3 0x001325e8.
 // callcheck: B2dGetDrawItem (SaveScrDrawPri)
 static int SaveScrDrawCardSlot(const B2D_HOOK_ARGS *args)
@@ -256,7 +259,8 @@ static int SaveScrDrawCardSlot(const B2D_HOOK_ARGS *args)
     int        pri = SaveScrDrawPri();
 
     SetCurColorPacked((u_int)args->t3);
-    SaveInfoPrintCardSlot(0, (xy[0] + xy[6]) / 2, xy[1], (int)args->a1, (int)args->stack[2], pri);
+    SaveInfoPrintCardSlot(ReiPanSave::Page(), (xy[0] + xy[6]) / 2, xy[1], (int)args->a1,
+                          (int)args->stack[2], pri);
     SetDefaultGsDrawState();
     return 0;
 }
@@ -310,7 +314,8 @@ static int SaveScrDrawChapter(const B2D_HOOK_ARGS *args)
     const int *xy   = (const int *)args->t1;
     int        slot = mc_save_wrk.slot;
 
-    if (SaveScrIsSlotShown(slot))
+    const bool broken = mc_save_wrk.slot_flg[slot] < 0 && mc_save_wrk.step == MGS_STEP_SELECT;
+    if (broken || SaveScrIsSlotShown(slot))
     {
         int pri = SaveScrDrawPri();
 
@@ -318,7 +323,7 @@ static int SaveScrDrawChapter(const B2D_HOOK_ARGS *args)
         if (mc_save_wrk.slot_flg[slot] == -1)
         {
             PrintMsg_ArrangeOneLine(GetMsgDataAddr(0x69, 0x2b), xy[0], xy[1], 0x2d,
-                                    SaveScrFadeAlpha(slot, (int)args->stack[2]), pri, 0, 0, 0);
+                                    (int)args->stack[2], pri, 0, 0, 0);
         }
         if (mc_save_wrk.slot_flg[slot] == 1)
         {
@@ -512,12 +517,11 @@ static void SaveScrShowArrow(int disp)
     B2dSprSetDisp(B2dCtlFindItem(handle, SSC_ITEM_ARROW2), disp);
 }
 
-// The arrows show in the select step only when the cursor can move (two
-// or more selectable slots: the saves and one empty slot).
+// Every position on the page is selectable.
 // FF3 0x00133080.
 static void SaveScrArrowUpdate(void)
 {
-    int disp = SaveScrIsSelectStep() != 0 && mc_save_wrk.slot_num >= 2;
+    int disp = SaveScrIsSelectStep();
 
     SaveScrShowArrowFlea(disp);
     SaveScrShowArrow(disp);

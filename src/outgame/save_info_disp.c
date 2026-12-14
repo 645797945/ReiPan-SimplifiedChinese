@@ -88,12 +88,14 @@ void SaveInfoPrintCardSlot(int port, int cx, int y, int w, int alpha, int pri)
 #else
     u_char *str = GetMsgDataAddr(MSG_SAVE, 8);
 #endif
-    int     width = MsgGetLineWidth(str, nullptr);
-    int     x = cx - (width + 0x18) / 2;
+    const int width = MsgGetLineWidth(str, nullptr);
+    const int digits = NumGetDigits(port + 1, 1);
+    // PrintNumber_N advances half-width digits by 14 pixels.
+    const int x = cx - (width + 0x18 + (digits - 1) * 14) / 2;
 
     (void)w;
     PrintMsg_ArrangeOneLine(str, x, y, SAVE_INFO_COL, alpha, pri, 0, 0, 0);
-    PrintNumber_N(port + 1, 1, x + width + 0xc, y, SAVE_INFO_COL, (u_char)alpha, pri, 1, 1);
+    PrintNumber_N(port + 1, digits, x + width + 0xc, y, SAVE_INFO_COL, (u_char)alpha, pri, 1, 1);
 }
 
 // hh:mm:ss, step = one character's width (message 0xb is the separator).

@@ -196,6 +196,8 @@ static constexpr ReiPan_Config kDefaultConfig = {
     /* .overlay_menu_bar = */ 1,
 #endif
     /* .finder_dpad_mode = */ REIPAN_FINDER_DPAD_AIM,
+    /* .left_stick_deadzone = */ 0,
+    /* .right_stick_deadzone = */ 0,
 };
 
 ReiPan_Config reipan_config = kDefaultConfig;
@@ -1172,6 +1174,9 @@ std::string BuildInputSection()
     std::string out =
         "[input]\nfinder_dpad_mode = " +
         std::to_string(reipan_config.finder_dpad_mode) + "\n"
+        "; Physical stick deadzones in percent. 0 keeps the original response.\n"
+        "left_stick_deadzone = " + std::to_string(reipan_config.left_stick_deadzone) + "\n"
+        "right_stick_deadzone = " + std::to_string(reipan_config.right_stick_deadzone) + "\n"
 #ifdef REIPAN_SLPS_25544_CHS
         "keyboard_layout_version = 1\n"
 #endif
@@ -1519,6 +1524,12 @@ static void ConfigLoadOnce(void)
     if (reipan_config.finder_dpad_mode < REIPAN_FINDER_DPAD_AIM ||
         reipan_config.finder_dpad_mode > REIPAN_FINDER_DPAD_FILM)
         reipan_config.finder_dpad_mode = REIPAN_FINDER_DPAD_AIM;
+    ReadInt("input", "left_stick_deadzone", &reipan_config.left_stick_deadzone);
+    ReadInt("input", "right_stick_deadzone", &reipan_config.right_stick_deadzone);
+    reipan_config.left_stick_deadzone =
+        std::clamp(reipan_config.left_stick_deadzone, 0, REIPAN_STICK_DEADZONE_MAX);
+    reipan_config.right_stick_deadzone =
+        std::clamp(reipan_config.right_stick_deadzone, 0, REIPAN_STICK_DEADZONE_MAX);
     LoadInputBindings();
     ReadTitle(&reipan_config.title, true);
 
@@ -2201,6 +2212,8 @@ int ReiPan_ConfigRestorePortDefaults(void)
     reipan_config.gyro = kDefaultConfig.gyro;
     reipan_config.rumble = kDefaultConfig.rumble;
     reipan_config.finder_dpad_mode = kDefaultConfig.finder_dpad_mode;
+    reipan_config.left_stick_deadzone = kDefaultConfig.left_stick_deadzone;
+    reipan_config.right_stick_deadzone = kDefaultConfig.right_stick_deadzone;
     ReiPan_ConfigApply();
     return ReiPan_ConfigCaptureAndSave();
 }

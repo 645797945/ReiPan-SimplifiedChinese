@@ -31,7 +31,7 @@ struct MC_SAVE_WRK
     /* 0x08 */ u_char mode;             // 0 new, 1 starting, 2 the slot screen (steps run), 3 finished
     /* 0x09 */ u_char step;             // in mode 2: MGS_STEP_*
     /* 0x0a */ s_char slot;             // cursor slot 0..slot_num-1
-    /* 0x0b */ s_char slot_num;         // selectable slots: saves + 1, at most 5
+    /* 0x0b */ s_char slot_num;         // selectable positions on the current page
     /* 0x0c */ u_char yesno;            // yes/no cursor: 1 no (the reset value), 0 yes
     /* 0x0d */ s_char save_cnt;         // card files written so far (of the three a save writes)
     /* 0x10 */ int    msg_timer;        // error messages: frames before a missing card may change them

@@ -15,6 +15,7 @@
 #include "graphics/motion/anicode.h"    // B2D_HOOK_REC, B2dSetHookList, YesNoSetMsg, YesNoSetSel, SetCurColorPacked, SetDefaultGsDrawState
 #include "ingame/menu/anim_2d.h"        // LayoutAnim*
 #include "outgame/save_info_disp.h"     // SaveInfo*
+#include "reipan/save/reipan_save_pages.h"
 #include "system/b2d/B2dCtl.h"          // B2dCtlFindItem, B2dCtlSetItemHook, B2dGetDrawItem
 #include "system/b2d/B2dGridSpr.h"      // B2D_GRID_SPR
 #include "system/b2d/B2dSpr.h"          // B2dSprSetDisp
@@ -88,11 +89,12 @@ static int SaveLoadScrHandle(void)
     return BpCtlGetHandleByFileNo(SaveLoadScrFile());
 }
 
-// McLoadGame steps that hide the slots (5, 12, 13 of the slot screen).
+// Hide the previous page as soon as the next page starts loading.
 static int SaveLoadScrIsHideStep(void)
 {
     return mc_load_wrk.mode == MC_LOAD_MODE_SLOTS
-        && (mc_load_wrk.step == 5 || mc_load_wrk.step == 12 || mc_load_wrk.step == 13);
+        && (mc_load_wrk.step == MLG_STEP_SNAP_LOAD_INIT || mc_load_wrk.step == MLG_STEP_SNAP_LOAD_WAIT
+            || mc_load_wrk.step == MLG_STEP_ERROR_INIT || mc_load_wrk.step == MLG_STEP_ERROR_WAIT);
 }
 
 // The text item value the info hooks pass on (EE item +0x124).
@@ -214,18 +216,17 @@ static void SaveLoadScrSetThumbHooks(void)
     }
 }
 
-// Item "slot_M": memory card slot 1, centred.
+// Item "slot_M": the page label stays visible independently of the slot fade.
 // FF3 0x00130dc8.
 // callcheck: B2dGetDrawItem (SaveLoadScrDrawPri)
 static int SaveLoadScrDrawCardSlot(const B2D_HOOK_ARGS *args)
 {
     const int *xy   = (const int *)args->t1;
-    int        slot = mc_load_wrk.slot;
     int        pri  = SaveLoadScrDrawPri();
 
     SetCurColorPacked((u_int)args->t3);
-    SaveInfoPrintCardSlot(0, (xy[0] + xy[6]) / 2, xy[1], (int)args->a1,
-                          SaveLoadScrFadeAlpha(slot, (int)args->stack[2]), pri);
+    SaveInfoPrintCardSlot(ReiPanSave::Page(), (xy[0] + xy[6]) / 2, xy[1], (int)args->a1,
+                          (int)args->stack[2], pri);
     SetDefaultGsDrawState();
     return 0;
 }

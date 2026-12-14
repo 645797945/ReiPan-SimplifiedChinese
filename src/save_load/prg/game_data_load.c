@@ -2,6 +2,7 @@
 #include <cstring>
 #include "system/mc/prg/mc_check_dir.h"
 #include "reipan/save/reipan_save_codec.h"
+#include "reipan/save/reipan_save_pages.h"
 #include "reipan/reipan_memory.h"
 #include "reipan/io/reipan_log.h"
 #include "ingame/event/prg/ev_main.h"
@@ -84,6 +85,8 @@ static int reipan_slot_disk_size;
 
 #define MLG_PAD_LEFT        0x8000
 #define MLG_PAD_RIGHT       0x2000
+#define MLG_PAD_L1          0x0004
+#define MLG_PAD_R1          0x0008
 
 #define MLG_FILE_HEAD       1               // card file labels (dir 0): the play data heads
 #define MLG_FILE_SYSTEM     0               // the system file; a game is slot + 2
@@ -258,6 +261,7 @@ static void McLoadGameMcCheckInit(void)
 {
     char path_name[64];
 
+    ReiPanSave::ResetPages();
     memset(path_name, 0, 55);
     MemoryCardMakeSearchDirPath(path_name, 0);
     MemoryCardCheckInit(0, 0, path_name);
@@ -344,37 +348,20 @@ static void McLoadGameMcHeadLoadWait(void)
         {
             mc_load_wrk.msg = MLG_MSG_DIR_BROKEN;
         }
-        else if (MemoryCardCheckNewFileLoad(mc_load_data_buff, size) != 0)
-        {
-            mc_load_wrk.msg = MLG_MSG_NO_SAVE;
-        }
         else
         {
             DevelopMemoryCardLoadData(mc_load_data_buff, 0, MLG_FILE_HEAD);
-            for (int i = 0; i < SAVE_LOAD_SLOTS; i++)
+            if (ReiPanSave::BeginPages(false, mc_load_wrk.slot_flg))
             {
-                if (GetMemoryCardPlayDataFlg(i) == 1)
-                {
-                    if (mc_load_wrk.slot_flg[i] != -1)
-                        mc_load_wrk.slot_flg[i] = 1;
-                }
-                else
-                {
-                    mc_load_wrk.slot_flg[i] = 0;
-                }
+                mc_load_wrk.slot = 0;
+                while (mc_load_wrk.slot_flg[mc_load_wrk.slot] != 1)
+                    ++mc_load_wrk.slot;
+                mc_load_wrk.msg = MLG_MSG_NONE;
+                mc_load_wrk.step = MLG_STEP_SNAP_LOAD_INIT;
+                LiberateDataMemoryArea(&mc_load_data_buff);
+                return;
             }
             mc_load_wrk.msg = MLG_MSG_NO_SAVE;
-            mc_load_wrk.step = MLG_STEP_ERROR_INIT;
-            for (int i = 0; i < SAVE_LOAD_SLOTS; i++)
-            {
-                if (GetMemoryCardPlayDataFlg(i) == 1)
-                {
-                    mc_load_wrk.msg = MLG_MSG_NONE;
-                    mc_load_wrk.step = MLG_STEP_SNAP_LOAD_INIT;
-                }
-            }
-            LiberateDataMemoryArea(&mc_load_data_buff);
-            return;
         }
         mc_load_wrk.step = MLG_STEP_ERROR_INIT;
     }
@@ -471,13 +458,10 @@ static void McLoadGameMcSnapLoadInit(void)
     mc_load_wrk.step = MLG_STEP_SNAP_LOAD_WAIT;
 }
 
-// Once both textures of every saved slot are in, the slot screen opens
-// with the cursor on the first save.
+// Keep the cursor on the entry selected when crossing the page boundary.
 // FF3 0x001d4f28.
 static void McLoadGameMcSnapLoadWait(void)
 {
-    int first = 0;
-
     for (int i = 0; i < SAVE_LOAD_SLOTS; i++)
     {
         if (GetMemoryCardPlayDataFlg(i) != 1)
@@ -491,11 +475,6 @@ static void McLoadGameMcSnapLoadWait(void)
         }
         mc_load_wrk.msg = MLG_MSG_SELECT;
         mc_load_wrk.step = MLG_STEP_SELECT;
-        if (!first)
-        {
-            mc_load_wrk.slot = (s_char)i;
-            first = 1;
-        }
     }
     McLoadGameMcCardWatch();
 }
@@ -516,6 +495,31 @@ static void McLoadGameMcFileSel(void)
 static int McLoadGameMouseCan(int slot)
 {
     return GetMemoryCardPlayDataFlg(slot) == 1;
+}
+
+static void MoveLoadCursor(int direction, bool wholePage = false)
+{
+    int next = mc_load_wrk.slot;
+    if (wholePage)
+        next = direction > 0 ? SAVE_LOAD_SLOTS - 1 : 0;
+    for (int i = 0; i < SAVE_LOAD_SLOTS * 2; ++i)
+    {
+        next += direction;
+        if (next < 0 || next >= SAVE_LOAD_SLOTS)
+        {
+            next = direction > 0 ? 0 : SAVE_LOAD_SLOTS - 1;
+            if (ReiPanSave::TurnPage(direction, mc_load_wrk.slot_flg))
+            {
+                mc_load_wrk.msg = MLG_MSG_NONE;
+                mc_load_wrk.step = MLG_STEP_SNAP_LOAD_INIT;
+            }
+        }
+        if (mc_load_wrk.slot_flg[next] == 1)
+        {
+            mc_load_wrk.slot = (s_char)next;
+            return;
+        }
+    }
 }
 
 static void McLoadGameMcFileSelPad(void)
@@ -540,23 +544,21 @@ static void McLoadGameMcFileSelPad(void)
             }
         }
     }
-    if (CheckPadRptPlaySe(MLG_PAD_LEFT, -1, 0) != 0)
+    if (CheckPadTrgPlaySe(MLG_PAD_L1, -1, 0) != 0)
     {
-        for (int i = 0; i < SAVE_LOAD_SLOTS; i++)
-        {
-            mc_load_wrk.slot = (s_char)((mc_load_wrk.slot + 4) % SAVE_LOAD_SLOTS);
-            if (GetMemoryCardPlayDataFlg(mc_load_wrk.slot) == 1)
-                break;
-        }
+        MoveLoadCursor(-1, true);
+    }
+    else if (CheckPadTrgPlaySe(MLG_PAD_R1, -1, 0) != 0)
+    {
+        MoveLoadCursor(1, true);
+    }
+    else if (CheckPadRptPlaySe(MLG_PAD_LEFT, -1, 0) != 0)
+    {
+        MoveLoadCursor(-1);
     }
     else if (CheckPadRptPlaySe(MLG_PAD_RIGHT, -1, 0) != 0)
     {
-        for (int i = 0; i < SAVE_LOAD_SLOTS; i++)
-        {
-            mc_load_wrk.slot = (s_char)((mc_load_wrk.slot + 1) % SAVE_LOAD_SLOTS);
-            if (GetMemoryCardPlayDataFlg(mc_load_wrk.slot) == 1)
-                break;
-        }
+        MoveLoadCursor(1);
     }
     else if (CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_OK], -1, 0) != 0)
     {
@@ -577,7 +579,7 @@ static void McLoadGameMcFileSelPad(void)
             mc_load_wrk.mode = MC_LOAD_MODE_END;
         return;
     }
-    if (old != mc_load_wrk.slot)
+    if (old != mc_load_wrk.slot || mc_load_wrk.step == MLG_STEP_SNAP_LOAD_INIT)
         McLoadGameSePlay(MLG_SE_CSR);
 }
 
@@ -696,8 +698,13 @@ static void McLoadGameMcLoadInit(void)
     LiberateDataMemoryArea(&mc_load_data_buff);
     MemoryCardSetFilePath(path_name, 0, file);
     size = GetMemoryCardDataSize(0, file);
-    char entry[16];std::snprintf(entry, sizeof(entry), "Zero3Play%d", mc_load_wrk.slot);
-    reipan_slot_disk_size = GetMemoryCardCheckDirEntrySize(entry);
+    reipan_slot_disk_size = size;
+    if (ReiPanSave::Page() == 0)
+    {
+        char entry[16];
+        std::snprintf(entry, sizeof(entry), "Zero3Play%d", mc_load_wrk.slot);
+        reipan_slot_disk_size = GetMemoryCardCheckDirEntrySize(entry);
+    }
     if (reipan_slot_disk_size != size && reipan_slot_disk_size != (int)ReiPanSave::Ps2Size)
     {
         mc_load_wrk.step = MLG_STEP_ERROR_INIT;
@@ -705,7 +712,8 @@ static void McLoadGameMcLoadInit(void)
         return;
     }
     mc_load_data_buff = GetDataMemoryArea(size);
-    MemoryCardFileLoadInit(0, 0, path_name, mc_load_data_buff, reipan_slot_disk_size);
+    if (ReiPanSave::Page() == 0)
+        MemoryCardFileLoadInit(0, 0, path_name, mc_load_data_buff, reipan_slot_disk_size);
     mc_load_wrk.msg = MLG_MSG_LOADING2;
     mc_load_wrk.step = MLG_STEP_GAME_LOAD_WAIT;
 }
@@ -716,7 +724,11 @@ static void McLoadGameMcLoadInit(void)
 static void McLoadGameMcLoadWait(void)
 {
     int file = mc_load_wrk.slot + 2;
-    int res = MemoryCardFileLoadMain();
+    int res;
+    if (ReiPanSave::Page() == 0)
+        res = MemoryCardFileLoadMain();
+    else
+        res = ReiPanSave::ReadSlot(mc_load_wrk.slot, mc_load_data_buff, reipan_slot_disk_size) ? 1 : -3;
 
     if (res == 1)
     {

@@ -1331,6 +1331,18 @@ Page ControlsPage()
         [] { return std::clamp((int)GameOptions().pad_cfg, 0, 2); },
         [](int value) { GameOptions().pad_cfg = (signed char)value; }));
 
+    auto deadzone = [](const char *label, int *setting) {
+        Row row = Slider(label, Fixed("Ignore stick drift near the center. 0% keeps the original response."),
+                         0.0f, REIPAN_STICK_DEADZONE_MAX, 1.0f,
+                         [setting] { return (float)*setting; },
+                         [setting](float value) { *setting = (int)std::lround(value); },
+                         Percent(1.0f));
+        row.input_setting = true;
+        return row;
+    };
+    rows.push_back(deadzone("Left stick deadzone", &reipan_config.left_stick_deadzone));
+    rows.push_back(deadzone("Right stick deadzone", &reipan_config.right_stick_deadzone));
+
     rows.push_back(Heading("Mouse"));
     rows.push_back(Toggle(
         "Mouse look",
@@ -1491,6 +1503,8 @@ Page ControlsPage()
 
         const auto &config = *ReiPan_ConfigGetDefaults();
         reipan_config.finder_dpad_mode = config.finder_dpad_mode;
+        reipan_config.left_stick_deadzone = config.left_stick_deadzone;
+        reipan_config.right_stick_deadzone = config.right_stick_deadzone;
         EditMouse([&config](ReiPan_GameMouseSettings &s) {
             s.look = config.mouse.look;
             s.sensitivity = config.mouse.sensitivity;

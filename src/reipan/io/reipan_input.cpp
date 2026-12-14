@@ -6,6 +6,7 @@
 #include "reipan_gyro.h"
 #include "reipan_haptics.h"
 #include "reipan_paths.h"
+#include "../reipan_config.h"
 #include "../os/reipan_host.h"
 #include "system/os/system.h"           // GetFrameTimeScale
 
@@ -218,6 +219,37 @@ static int ButtonHeldRaw(int index, const bool *keys)
         }
     }
     return 0;
+}
+
+// Pair physical axes before remapping. Keep the full response outside the
+// circle because the game applies its own movement and direction thresholds.
+static int ReadAnalogAxis(SDL_GamepadAxis axis)
+{
+    const int raw = SDL_GetGamepadAxis(s_gamepad, axis);
+    SDL_GamepadAxis other;
+    int percent;
+    switch (axis)
+    {
+    case SDL_GAMEPAD_AXIS_LEFTX:
+    case SDL_GAMEPAD_AXIS_LEFTY:
+        other = axis == SDL_GAMEPAD_AXIS_LEFTX ? SDL_GAMEPAD_AXIS_LEFTY : SDL_GAMEPAD_AXIS_LEFTX;
+        percent = reipan_config.left_stick_deadzone;
+        break;
+    case SDL_GAMEPAD_AXIS_RIGHTX:
+    case SDL_GAMEPAD_AXIS_RIGHTY:
+        other = axis == SDL_GAMEPAD_AXIS_RIGHTX ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_RIGHTX;
+        percent = reipan_config.right_stick_deadzone;
+        break;
+    default:
+        return raw;
+    }
+    if (percent == 0)
+        return raw;
+
+    const float component = (float)raw;
+    const float paired = (float)SDL_GetGamepadAxis(s_gamepad, other);
+    const float radius = 32768.0f * percent / 100.0f;
+    return component * component + paired * paired <= radius * radius ? 0 : raw;
 }
 
 static unsigned char AxisToPs2(int axis)
@@ -969,8 +1001,7 @@ unsigned char ReiPan_InputStickValue(int index, int digital_index)
 
     if (s_sticks[index].analog.kind == REIPAN_SRC_PAD_AXIS && s_gamepad != 0)
     {
-        int raw = SDL_GetGamepadAxis(
-            s_gamepad, (SDL_GamepadAxis)s_sticks[index].analog.code);
+        const int raw = ReadAnalogAxis((SDL_GamepadAxis)s_sticks[index].analog.code);
         analog_value = AxisToPs2(s_sticks[index].analog.dir < 0 ? -raw : raw);
     }
 
