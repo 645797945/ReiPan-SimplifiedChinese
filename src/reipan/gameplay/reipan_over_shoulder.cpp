@@ -1144,10 +1144,17 @@ int ReiPan_OverShoulderActive(void)
     return g_active;
 }
 
+// PlayerMain sees the door unlock one tick before CameraMain takes over.
+// Use the exit facing immediately so the cut cannot latch the entry yaw.
+static bool ResumingAtDoor()
+{
+    return !g_active && MapDoorModeIsOpen() && PlayerInHand(Player());
+}
+
 int ReiPan_OverShoulderOwnsMovement(void)
 {
     EnsureSettings();
-    return g_set.enabled && g_active && PlayerInOrdinaryControl(Player());
+    return g_set.enabled && (g_active || ResumingAtDoor()) && PlayerInOrdinaryControl(Player());
 }
 
 int ReiPan_OverShoulderMovement(float direction)
@@ -1223,6 +1230,15 @@ int ReiPan_OverShoulderMoveYaw(float stock_yaw, int stick_held, float *yaw)
         g_move_latched = 0;
         g_move_src_prev = -1;
         return 0;
+    }
+    if (ResumingAtDoor())
+    {
+        g_resume_valid = 0;
+        g_move_src_prev = 0;
+        g_move_latched = 0;
+        g_move_ref = Player()->rot[1];
+        *yaw = g_move_ref;
+        return 1;
     }
     UpdateMoveReference(stock_yaw, stick_held);
     if (!g_active && !g_move_latched)
