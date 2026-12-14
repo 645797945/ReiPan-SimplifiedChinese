@@ -7,9 +7,11 @@
 #include <array>
 #include <charconv>
 #include <climits>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <string_view>
 #ifdef _WIN32
@@ -33,6 +35,7 @@ Heads original;
 std::set<int> pages;
 int current;
 bool writing;
+std::array<std::optional<fs::file_time_type>, Slots> timestamps;
 
 MC_PLAY_DATA_HEAD *ActiveHeads()
 {
@@ -72,6 +75,7 @@ bool Select(int page, signed char *flags)
 {
     Heads heads{};
     std::array<signed char, Slots> state{};
+    timestamps.fill(std::nullopt);
     if (page == 0)
         heads = original;
     for (int i = 0; i < Slots; ++i)
@@ -79,14 +83,16 @@ bool Select(int page, signed char *flags)
         if (page != 0)
         {
             std::error_code ec;
-            if (!fs::exists(SlotPath(page, i), ec) && !ec)
+            const auto stamp = fs::last_write_time(SlotPath(page, i), ec);
+            if (ec == std::errc::no_such_file_or_directory)
                 continue;
-            if (!ReadFile(page, i, heads[i], nullptr))
+            if (ec || !ReadFile(page, i, heads[i], nullptr))
             {
                 heads[i] = {};
                 state[i] = -1;
                 continue;
             }
+            timestamps[i] = stamp;
         }
         state[i] = heads[i].data_flg == 1;
     }
@@ -182,7 +188,23 @@ bool WriteSlot(int slot, const void *data, size_t size)
     out.write(reinterpret_cast<const char *>(summary.data()), summary.size());
     out.write(static_cast<const char *>(data), size);
     out.close();
-    if (out)
+    // A cloud sync or second instance may have changed the player's choice.
+    // A new slot must still be vacant at the instant it is published.
+    if (out && !timestamps[slot])
+    {
+#ifdef _WIN32
+        if (_wrename(temp.c_str(), dest.c_str()) == 0)
+            return true;
+#else
+        fs::create_hard_link(temp, dest, ec);
+        if (!ec)
+        {
+            fs::remove(temp, ec);
+            return true;
+        }
+#endif
+    }
+    else if (out && fs::last_write_time(dest, ec) == *timestamps[slot] && !ec)
     {
         fs::rename(temp, dest, ec);
         if (!ec)
