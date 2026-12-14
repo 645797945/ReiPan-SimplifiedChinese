@@ -17,6 +17,7 @@ void Seal(Bytes &data);
 Bytes EmptySlot(size_t size);
 size_t BlockOffset(unsigned block, bool native);
 bool Validate(const Bytes &data, std::string &error);
+bool ValidateEvents(const Bytes &data, std::string &error);
 bool ToNative(const Bytes &ps2, Bytes &native, std::string &error);
 bool ToPs2(const Bytes &native, Bytes &ps2, std::string &error);
 // Called only after EventDataLoad has completed, before scattering imported state.

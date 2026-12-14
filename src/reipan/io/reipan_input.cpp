@@ -154,6 +154,8 @@ static int KeyDown(const bool *keys, int scancode)
 // One source projected into 0..REIPAN_SRC_FULL.  Digital sources answer either
 // end; an axis answers its travel in the bound direction, which is what will
 // let the pressure bytes carry the bound control's actual strength.  A gamepad source with no gamepad open answers 0.
+static int ReadAnalogAxis(SDL_GamepadAxis axis);
+
 static int SourceMagnitude(const ReiPan_InputSource *src, const bool *keys)
 {
     int value;
@@ -177,7 +179,7 @@ static int SourceMagnitude(const ReiPan_InputSource *src, const bool *keys)
         {
             return 0;
         }
-        value = SDL_GetGamepadAxis(s_gamepad, (SDL_GamepadAxis)src->code);
+        value = ReadAnalogAxis((SDL_GamepadAxis)src->code);
         value = src->dir < 0 ? -value : value;
         if (value < 0)
         {

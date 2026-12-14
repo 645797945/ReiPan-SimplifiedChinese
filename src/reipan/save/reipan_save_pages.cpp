@@ -11,11 +11,13 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string_view>
 #ifdef _WIN32
 #include <process.h>
+#include <share.h>
 #else
 #include <unistd.h>
 #endif
@@ -32,10 +34,12 @@ static_assert(sizeof(Heads) + 4 == HeadSize);
 
 // The game owns a single five-entry summary table while a save screen is open.
 Heads original;
+Heads selected;
 std::set<int> pages;
 int current;
 bool writing;
 std::array<std::optional<fs::file_time_type>, Slots> timestamps;
+std::array<Bytes, Slots> bodies;
 
 MC_PLAY_DATA_HEAD *ActiveHeads()
 {
@@ -56,7 +60,7 @@ fs::path SlotPath(int page, int slot)
 
 // Each extended slot contains its own checksummed summary and native save.
 // Keep both out of the PS2 directory, whose file count and size are fixed.
-bool ReadFile(int page, int slot, MC_PLAY_DATA_HEAD &head, void *data)
+bool ReadFile(int page, int slot, MC_PLAY_DATA_HEAD &head, Bytes &data)
 {
     Bytes summary(sizeof(head) + 4);
     std::ifstream in(SlotPath(page, slot), std::ios::binary | std::ios::ate);
@@ -68,14 +72,28 @@ bool ReadFile(int page, int slot, MC_PLAY_DATA_HEAD &head, void *data)
     std::memcpy(&head, summary.data(), sizeof(head));
     if (head.data_flg != 1)
         return false;
-    return !data || bool(in.read(static_cast<char *>(data), NativeSize()));
+    data.resize(NativeSize());
+    std::string error;
+    return in.read(reinterpret_cast<char *>(data.data()), data.size()) &&
+           Checksum(data) && !Empty(data) && ValidateEvents(data, error);
+}
+
+bool MatchesSelection(int slot)
+{
+    std::error_code ec;
+    MC_PLAY_DATA_HEAD head;
+    Bytes data;
+    return timestamps[slot] && fs::last_write_time(SlotPath(current, slot), ec) == *timestamps[slot] && !ec &&
+           ReadFile(current, slot, head, data) && data == bodies[slot] &&
+           std::memcmp(&head, &selected[slot], sizeof(head)) == 0;
 }
 
 bool Select(int page, signed char *flags)
 {
     Heads heads{};
     std::array<signed char, Slots> state{};
-    timestamps.fill(std::nullopt);
+    std::array<std::optional<fs::file_time_type>, Slots> stamps;
+    std::array<Bytes, Slots> loaded;
     if (page == 0)
         heads = original;
     for (int i = 0; i < Slots; ++i)
@@ -86,19 +104,22 @@ bool Select(int page, signed char *flags)
             const auto stamp = fs::last_write_time(SlotPath(page, i), ec);
             if (ec == std::errc::no_such_file_or_directory)
                 continue;
-            if (ec || !ReadFile(page, i, heads[i], nullptr))
+            if (ec || !ReadFile(page, i, heads[i], loaded[i]))
             {
                 heads[i] = {};
                 state[i] = -1;
                 continue;
             }
-            timestamps[i] = stamp;
+            stamps[i] = stamp;
         }
         state[i] = heads[i].data_flg == 1;
     }
     if (!writing && std::find(state.begin(), state.end(), 1) == state.end())
         return false;
     current = page;
+    selected = heads;
+    timestamps = stamps;
+    bodies = std::move(loaded);
     std::copy(heads.begin(), heads.end(), ActiveHeads());
     std::copy(state.begin(), state.end(), flags);
     return true;
@@ -111,6 +132,8 @@ void ResetPages()
 {
     current = 0;
     pages.clear();
+    timestamps.fill(std::nullopt);
+    bodies = {};
 }
 
 bool BeginPages(bool saving, signed char *flags)
@@ -180,6 +203,15 @@ bool WriteSlot(int slot, const void *data, size_t size)
     if (ec)
         return false;
     const auto dest = SlotPath(current, slot);
+#ifdef _WIN32
+    // Hold a delete-on-close lock through the selection check and replacement.
+    auto lockPath = dest;
+    lockPath += ".lock";
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> lock(
+        _wfsopen(lockPath.c_str(), L"wbD", _SH_DENYRW), &std::fclose);
+    if (!lock)
+        return false;
+#endif
     auto temp = dest;
     temp += ".tmp." + std::to_string(getpid());
     std::ofstream out(temp, std::ios::binary | std::ios::trunc);
@@ -204,7 +236,7 @@ bool WriteSlot(int slot, const void *data, size_t size)
         }
 #endif
     }
-    else if (out && fs::last_write_time(dest, ec) == *timestamps[slot] && !ec)
+    else if (out && MatchesSelection(slot))
     {
         fs::rename(temp, dest, ec);
         if (!ec)
@@ -218,8 +250,9 @@ bool ReadSlot(int slot, void *data, size_t size)
 {
     if (!current || slot < 0 || slot >= Slots || !data || size != NativeSize())
         return false;
-    MC_PLAY_DATA_HEAD head;
-    return ReadFile(current, slot, head, data) &&
-           std::memcmp(&head, &ActiveHeads()[slot], sizeof(head)) == 0;
+    if (!MatchesSelection(slot))
+        return false;
+    std::memcpy(data, bodies[slot].data(), size);
+    return true;
 }
 } // namespace ReiPanSave

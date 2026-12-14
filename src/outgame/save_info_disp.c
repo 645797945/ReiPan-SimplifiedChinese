@@ -12,6 +12,7 @@
 #include "graphics/graph2d/tim2.h"      // Tim2GetFirstPicture, MakeTim2SendPacket_3Dpkt
 #include "graphics/motion/anicode.h"
 #include "system/b2d/B2dCtl.h"
+#include "system/mc/prg/mc_set_data.h"
 
 #define SAVE_INFO_COL   0x2d            // colour label of every text here
 
@@ -29,7 +30,7 @@ static void SaveInfoPrintMsg(int kind, int id, int x, int y, int alpha, int pri)
 // thumbnail VRAM (TBP0 0x2cc4, CBP 0x2bc0, TBW from TW, TCC 1, CLD 1)
 // before the image and clut are sent, then it is drawn at 100/108 width.
 // FF3 0x001340f8.
-void SaveInfoDrawThumb(void *tim2, int x, int y, u_char alpha, int pri)
+void SaveInfoDrawThumb(int slot, void *tim2, int x, int y, u_char alpha, int pri)
 {
     TIM2_PICTUREHEADER *pic;
     SPRT_DAT  dat;
@@ -38,7 +39,11 @@ void SaveInfoDrawThumb(void *tim2, int x, int y, u_char alpha, int pri)
     int       tw;
 
     if (tim2 == nullptr)
+    {
+        // Some locations have no map snapshot. Keep occupied slots visible.
+        SaveInfoPrintPlayTime(GetMemoryCardPlayDataPlayTime(slot), x + 2, y + 18, 12, alpha, pri);
         return;
+    }
 
     // PC: TEX0 is 64 bits, and so must every mask and bit here be.  These were
     // written with UL constants, which are 32 bits on Windows (LLP64): 1UL <<

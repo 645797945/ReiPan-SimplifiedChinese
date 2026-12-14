@@ -253,6 +253,14 @@ bool Validate(const Bytes &d, std::string &error)
                     return Fail(error, "Invalid saved player transform.");
             }
     }
+    return ValidateEvents(d, error);
+}
+
+bool ValidateEvents(const Bytes &d, std::string &error)
+{
+    const bool native = d.size() == NativeSize();
+    if (!native && d.size() != Ps2Size)
+        return Fail(error, "Invalid save size for event data.");
     for (unsigned block : {7u, 8u})
     {
         const auto *p = d.data() + BlockOffset(block, native);

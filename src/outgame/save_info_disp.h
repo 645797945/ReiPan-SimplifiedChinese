@@ -17,7 +17,7 @@
 #define SAVE_INFO_THUMB_TBP 0x2cc4      // VRAM of the thumbnail image
 #define SAVE_INFO_THUMB_CBP 0x2bc0      // and of its clut
 
-void SaveInfoDrawThumb(void *tim2, int x, int y, u_char alpha, int pri);           // FF3 0x001340f8
+void SaveInfoDrawThumb(int slot, void *tim2, int x, int y, u_char alpha, int pri); // FF3 0x001340f8
 void SaveInfoPrintCardSlot(int port, int cx, int y, int w, int alpha, int pri);    // FF3 0x00134298
 void SaveInfoPrintPlayTime(const PLAY_TIME *time, int x, int y, int step, int alpha, int pri); // FF3 0x00134390
 void SaveInfoPrintDifficulty(int diff, int x, int y, int w, int alpha, int pri);   // FF3 0x00134510

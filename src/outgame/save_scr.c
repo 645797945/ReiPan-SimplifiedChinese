@@ -145,8 +145,7 @@ static void SaveScrFadeUpdate(void)
     }
     for (int i = 0; i < MC_SAVE_SLOTS; i++)
     {
-        if (mc_save_wrk.tex[i] == nullptr || mc_save_wrk.chap_tex[i] == nullptr
-            || mc_save_wrk.snap_file[i] < 0 || mc_save_wrk.chap_file[i] < 0)
+        if (mc_save_wrk.slot_flg[i] != 1)
         {
             if (save_scr_alpha[i] != 0)
                 save_scr_alpha[i] = 0;
@@ -175,9 +174,7 @@ static int SaveScrIsSlotShown(int slot)
         if (step == MGS_STEP_RELOAD_WAIT && slot == mc_save_wrk.slot)
             return 0;
     }
-    return GetMemoryCardPlayDataFlg(slot) != 0
-        && mc_save_wrk.snap_file[slot] >= 0 && mc_save_wrk.chap_file[slot] >= 0
-        && mc_save_wrk.tex[slot] != nullptr && mc_save_wrk.chap_tex[slot] != nullptr;
+    return GetMemoryCardPlayDataFlg(slot) == 1;
 }
 
 // FF3 0x00132358.
@@ -230,7 +227,7 @@ static int SaveScrDrawThumb(const B2D_HOOK_ARGS *args)
         int pri = SaveScrDrawPri();
 
         SetCurColorPacked((u_int)args->t3);
-        SaveInfoDrawThumb(mc_save_wrk.tex[slot], xy[0], xy[1],
+        SaveInfoDrawThumb(slot, mc_save_wrk.tex[slot], xy[0], xy[1],
                           (u_char)SaveScrFadeAlpha(slot, (int)args->stack[2]), pri);
         SetDefaultGsDrawState();
     }
