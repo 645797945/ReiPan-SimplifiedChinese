@@ -583,6 +583,24 @@ void AutoFollow(const PLYR_WRK *plyr)
 
 /* ---- the Scare camera ------------------------------------------------------ */
 
+/* BuildCamera raises the look target after placing the camera on its boom. */
+float ViewPitch(float pitch)
+{
+    if (g_set.target_height == 0.0f)
+        return pitch;
+    return atan2f(sinf(pitch) + g_set.target_height / kLookDistance, cosf(pitch));
+}
+
+float GuidePitch(float rise, float distance)
+{
+    // At the pivot the raised sight line is already offset by boom * slope.
+    // Invert ViewPitch to recover the orbit angle that aims along that line.
+    const float slope = g_set.target_height / kLookDistance;
+    const float aim = atan2f(rise - g_boom * slope, distance);
+    const float orbit = aim - asinf(slope * cosf(aim));
+    return Clamp(orbit, Deg(kPitchMinDeg), Deg(kPitchMaxDeg));
+}
+
 /* Turn towards `target`, once, unless it is on screen already or too close to
  * the player to be anything but her. */
 void StartGuide(const float target[3])
@@ -599,10 +617,10 @@ void StartGuide(const float target[3])
     }
     /* Positive pitch looks up, and Y grows down. */
     const float yaw = atan2f(dx, dz);
-    const float pitch = Clamp(atan2f(-dy, horiz), Deg(kPitchMinDeg), Deg(kPitchMaxDeg));
+    const float pitch = GuidePitch(-dy, horiz);
     const float fov = Deg(g_set.fov_deg);
     if (fabsf(Wrap(yaw - g_yaw)) < fov * kGuideVisibleYaw &&
-        fabsf(pitch - g_pitch) < fov * kGuideVisiblePitch)
+        fabsf(ViewPitch(pitch) - ViewPitch(g_pitch)) < fov * kGuideVisiblePitch)
     {
         return;
     }
@@ -1144,11 +1162,14 @@ int ReiPan_OverShoulderMovement(float direction)
     }
     g_movement.was_backward = backward;
 
-    if (!moving || (pad.held & (kPadR3 | kPadL1 | kPadStart)))
+    if (!moving)
     {
         g_movement.run_toggle = false;
         return 0;
     }
+    // Reserve L3 chords without cancelling a run already toggled on.
+    if ((pad.held & kPadL3) && (pad.held & (kPadR3 | kPadL1 | kPadStart)))
+        return 0;
     if (g_set.l3_run == 2 && (pad.trg & kPadL3))
         g_movement.run_toggle = !g_movement.run_toggle;
     return g_movement.run_toggle || (g_set.l3_run == 1 && (pad.held & kPadL3));
@@ -1187,9 +1208,7 @@ void ReiPan_OverShoulderFinderStart(float *facing, float *pitch)
     }
     *facing = g_yaw;
     /* The viewfinder's own range is -60..60 degrees. */
-    const float aim = g_set.target_height == 0.0f ? g_pitch :
-        atan2f(sinf(g_pitch) + g_set.target_height / kLookDistance, cosf(g_pitch));
-    *pitch = Clamp(aim, Deg(-45.0f), Deg(45.0f));
+    *pitch = Clamp(ViewPitch(g_pitch), Deg(-45.0f), Deg(45.0f));
 }
 
 int ReiPan_OverShoulderHidePlayer(void)
