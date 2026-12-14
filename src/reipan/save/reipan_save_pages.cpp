@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
-#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -28,7 +27,7 @@ namespace
 {
 namespace fs = std::filesystem;
 constexpr int Slots = 5;
-constexpr int LastPage = INT_MAX / Slots - 1;
+constexpr int LastPage = 99 - 1; // Zero-based, five slots per page.
 using Heads = std::array<MC_PLAY_DATA_HEAD, Slots>;
 static_assert(sizeof(Heads) + 4 == HeadSize);
 
@@ -162,12 +161,22 @@ bool BeginPages(bool saving, signed char *flags)
     return false;
 }
 
+static bool CanAddPage(const signed char *flags)
+{
+    return writing && !pages.empty() && current == *pages.rbegin() && current < LastPage &&
+           std::find(flags, flags + Slots, 0) == flags + Slots;
+}
+
+bool CanTurnPage(int direction, const signed char *flags)
+{
+    return pages.size() > 1 || (direction > 0 && CanAddPage(flags));
+}
+
 bool TurnPage(int direction, signed char *flags)
 {
-    if (pages.empty())
+    if (!CanTurnPage(direction, flags))
         return false;
-    if (writing && direction > 0 && current == *pages.rbegin() && current < LastPage &&
-        std::find(flags, flags + Slots, 0) == flags + Slots)
+    if (direction > 0 && CanAddPage(flags))
         pages.insert(current + 1);
 
     auto it = pages.find(current);

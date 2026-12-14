@@ -29,6 +29,7 @@
  *  added the fade-out and the reload.
  * ======================================================================== */
 #include "save_load/prg/game_data_save.h"
+#include "outgame/save_info_disp.h"
 #include "reipan/save/reipan_save_pages.h"
 
 #include <string.h>
@@ -92,8 +93,6 @@
 
 #define MGS_PAD_LEFT        0x8000
 #define MGS_PAD_RIGHT       0x2000
-#define MGS_PAD_L1          0x0004
-#define MGS_PAD_R1          0x0008
 
 #define MGS_FILE_HEAD       1               // card file labels (dir 0): the play data heads
 #define MGS_FILE_SYSTEM     0               // the system file; a game is slot + 2
@@ -671,12 +670,17 @@ static void GameDataSaveMcSaveFileSelPad(void)
     if (SaveScrMsgIsOpen() == 0)
         return;
     mc_save_wrk.slot_num = MC_SAVE_SLOTS;
+    if (const int direction = SaveInfoPageInput(mc_save_wrk.slot_flg))
+    {
+        MoveSaveCursor(direction, true);
+        SndSePlay(MGS_SE_CSR, 100, 0x1000, 0, nullptr, 0);
+        return;
+    }
 
     // PC: the mouse.
     {
         ReiPan_MenuBox box;
 
-        ReiPan_MenuMouseBegin(REIPAN_MM_WHEEL_HORIZONTAL, nullptr);
         if (SaveScrMouseBox(&box.x, &box.y, &box.w, &box.h))
         {
             const int to = MenuMouseStepList(mc_save_wrk.slot, &box, SaveScrMouseStep(), 0.0f, MC_SAVE_SLOTS, nullptr);
@@ -690,15 +694,7 @@ static void GameDataSaveMcSaveFileSelPad(void)
         }
     }
 
-    if (CheckPadTrgPlaySe(MGS_PAD_L1, MGS_SE_CSR, 0) != 0)
-    {
-        MoveSaveCursor(-1, true);
-    }
-    else if (CheckPadTrgPlaySe(MGS_PAD_R1, MGS_SE_CSR, 0) != 0)
-    {
-        MoveSaveCursor(1, true);
-    }
-    else if (CheckPadRptPlaySe(MGS_PAD_LEFT, MGS_SE_CSR, 0) != 0)
+    if (CheckPadRptPlaySe(MGS_PAD_LEFT, MGS_SE_CSR, 0) != 0)
     {
         MoveSaveCursor(-1);
     }

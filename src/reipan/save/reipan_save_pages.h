@@ -8,6 +8,7 @@ namespace ReiPanSave
 int Page();
 void ResetPages();
 bool BeginPages(bool saving, signed char *flags);
+bool CanTurnPage(int direction, const signed char *flags);
 bool TurnPage(int direction, signed char *flags);
 bool WriteSlot(int slot, const void *data, size_t size);
 bool ReadSlot(int slot, void *data, size_t size);

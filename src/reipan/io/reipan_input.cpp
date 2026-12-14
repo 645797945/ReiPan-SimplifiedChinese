@@ -908,6 +908,13 @@ void ReiPan_InputClearKeyboard(void)
     memset(s_stick_ramp, 0, sizeof(s_stick_ramp));
 }
 
+int ReiPan_InputPageKey(void)
+{
+    if (!ReiPan_InputMenuKeysFree())
+        return 0;
+    return int(s_key_sample[SDL_SCANCODE_PAGEDOWN]) - int(s_key_sample[SDL_SCANCODE_PAGEUP]);
+}
+
 int ReiPan_InputAnyKeyPressed(void)
 {
     for (bool pressed : s_key_sample)

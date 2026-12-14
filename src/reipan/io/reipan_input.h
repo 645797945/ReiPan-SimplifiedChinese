@@ -123,6 +123,7 @@ void ReiPan_InputShutdown(void);
 void ReiPan_InputUpdate(void);
 void ReiPan_InputQueueKeyDown(int scancode);
 int ReiPan_InputAnyKeyPressed(void);
+int ReiPan_InputPageKey(void);
 void ReiPan_InputClearKeyboard(void);
 
 // 1 if logical button `index` (0..15) is currently held by any of its sources.

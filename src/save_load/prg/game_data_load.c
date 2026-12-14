@@ -37,6 +37,7 @@ static int reipan_slot_disk_size;
  *  whose step functions these mirror one for one, only saved).
  * ======================================================================== */
 #include "save_load/prg/game_data_load.h"
+#include "outgame/save_info_disp.h"
 
 #include <string.h>
 
@@ -85,8 +86,6 @@ static int reipan_slot_disk_size;
 
 #define MLG_PAD_LEFT        0x8000
 #define MLG_PAD_RIGHT       0x2000
-#define MLG_PAD_L1          0x0004
-#define MLG_PAD_R1          0x0008
 
 #define MLG_FILE_HEAD       1               // card file labels (dir 0): the play data heads
 #define MLG_FILE_SYSTEM     0               // the system file; a game is slot + 2
@@ -529,10 +528,16 @@ static void McLoadGameMcFileSelPad(void)
     if (SaveLoadScrMsgIsOpen() == 0)
         return;
     old = mc_load_wrk.slot;
+    if (const int direction = SaveInfoPageInput(mc_load_wrk.slot_flg))
+    {
+        MoveLoadCursor(direction, true);
+        if (mc_load_wrk.step == MLG_STEP_SNAP_LOAD_INIT)
+            McLoadGameSePlay(MLG_SE_CSR);
+        return;
+    }
     {
         ReiPan_MenuBox box;
 
-        ReiPan_MenuMouseBegin(REIPAN_MM_WHEEL_HORIZONTAL, nullptr);
         if (SaveLoadScrMouseBox(&box.x, &box.y, &box.w, &box.h))
         {
             mc_load_wrk.slot = (s_char)MenuMouseStepList(old, &box, SaveLoadScrMouseStep(), 0.0f,
@@ -544,15 +549,7 @@ static void McLoadGameMcFileSelPad(void)
             }
         }
     }
-    if (CheckPadTrgPlaySe(MLG_PAD_L1, -1, 0) != 0)
-    {
-        MoveLoadCursor(-1, true);
-    }
-    else if (CheckPadTrgPlaySe(MLG_PAD_R1, -1, 0) != 0)
-    {
-        MoveLoadCursor(1, true);
-    }
-    else if (CheckPadRptPlaySe(MLG_PAD_LEFT, -1, 0) != 0)
+    if (CheckPadRptPlaySe(MLG_PAD_LEFT, -1, 0) != 0)
     {
         MoveLoadCursor(-1);
     }

@@ -19,6 +19,8 @@
 
 void SaveInfoDrawThumb(int slot, void *tim2, int x, int y, u_char alpha, int pri); // FF3 0x001340f8
 void SaveInfoPrintCardSlot(int port, int cx, int y, int w, int alpha, int pri);    // FF3 0x00134298
+void SaveInfoPrintPage(int cx, int y, int alpha, int pri, const s_char *flags);
+int SaveInfoPageInput(const s_char *flags);
 void SaveInfoPrintPlayTime(const PLAY_TIME *time, int x, int y, int step, int alpha, int pri); // FF3 0x00134390
 void SaveInfoPrintDifficulty(int diff, int x, int y, int w, int alpha, int pri);   // FF3 0x00134510
 void SaveInfoPrintChapter(int no, int x, int y, int alpha, int pri, int flag);     // FF3 0x00134650
