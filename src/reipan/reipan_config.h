@@ -229,6 +229,13 @@ typedef struct ReiPan_ConfigCamera
     float fov;               /* degrees, vertical                           */
     float sensitivity;
     float smoothing;
+    int   quick_turn;
+    int   l3_run;
+    float turn_speed_deg;
+    float rest_pitch_deg;
+    float stick_yaw_speed;
+    float stick_pitch_speed;
+    float target_height;
 } ReiPan_ConfigCamera;
 
 /*
@@ -284,7 +291,11 @@ typedef struct ReiPan_Config
     ReiPan_ConfigRumble   rumble;
     int overlay_menu_bar;    /* the overlay's bar is up (F1), [overlay]     */
     int finder_dpad_mode;    /* ReiPan_FinderDpadMode, [input] */
+    int left_stick_deadzone;  /* Physical stick radius in percent, [input] */
+    int right_stick_deadzone;
 } ReiPan_Config;
+
+#define REIPAN_STICK_DEADZONE_MAX 50
 
 enum ReiPan_FinderDpadMode
 {

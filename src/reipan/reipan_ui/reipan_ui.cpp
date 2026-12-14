@@ -1163,7 +1163,7 @@ void PersistSettingsIfChanged()
         std::memcmp(&title_seen, &reipan_config.title, sizeof(title_seen)) != 0;
     title_seen = reipan_config.title;
 
-    static_assert(sizeof(ReiPan_ConfigCamera) == 12 * sizeof(int),
+    static_assert(sizeof(ReiPan_ConfigCamera) == 8 * sizeof(int) + 11 * sizeof(float),
                   "ReiPan_ConfigCamera gained padding; compare by field");
     static_assert(sizeof(ReiPan_ConfigMouse) == 8 * sizeof(int),
                   "ReiPan_ConfigMouse gained padding; compare by field");
@@ -2621,6 +2621,24 @@ void DrawCameraSettingsMenu()
         ImGui::TextDisabled(UiText("she can still walk."));
         ImGui::EndMenu();
     }
+    if (ImGui::MenuItem(UiText("180 degree turn"), nullptr, s.quick_turn != 0, enabled))
+    {
+        s.quick_turn = !s.quick_turn;
+        changed = true;
+    }
+    if (ImGui::BeginMenu(UiText("L3 run"), enabled))
+    {
+        const char *modes[] = {UiText("Off"), UiText("Hold"), UiText("Toggle")};
+        for (int i = 0; i < IM_ARRAYSIZE(modes); ++i)
+        {
+            if (ImGui::MenuItem(modes[i], nullptr, s.l3_run == i))
+            {
+                s.l3_run = i;
+                changed = true;
+            }
+        }
+        ImGui::EndMenu();
+    }
     bool follow = s.auto_follow != 0;
     if (ImGui::MenuItem(UiText("Follow behind while walking"), nullptr, &follow,
                         enabled))
@@ -2640,11 +2658,19 @@ void DrawCameraSettingsMenu()
     ImGui::PushItemWidth(220.0f);
     changed |= ImGui::SliderFloat(UiText("Distance"), &s.distance, 10.0f, 45.0f, "%.1f");
     changed |= ImGui::SliderFloat(UiText("Height"), &s.height, 10.0f, 32.0f, "%.1f");
+    changed |= ImGui::SliderFloat(UiText("Target height"), &s.target_height, -10.0f, 10.0f, "%.1f");
+    changed |= ImGui::SliderFloat(UiText("Default pitch"), &s.rest_pitch_deg, -40.0f, 35.0f,
+                                  UiText("%.0f deg"));
+    changed |= ImGui::SliderFloat(UiText("Character turn speed"), &s.turn_speed_deg, 1.0f, 30.0f, "%.1f");
     changed |= ImGui::SliderFloat(UiText("Shoulder offset"), &s.side, 0.0f, 12.0f,
                                   "%.1f");
     changed |= ImGui::SliderFloat(UiText("Field of view"), &s.fov_deg, 35.0f, 80.0f,
                                   UiText("%.0f deg"));
     changed |= ImGui::SliderFloat(UiText("Look speed"), &s.sensitivity, 0.25f, 3.0f,
+                                  UiText("%.2fx"));
+    changed |= ImGui::SliderFloat(UiText("Stick horizontal speed"), &s.stick_yaw_speed, 0.1f, 3.0f,
+                                  UiText("%.2fx"));
+    changed |= ImGui::SliderFloat(UiText("Stick vertical speed"), &s.stick_pitch_speed, 0.1f, 3.0f,
                                   UiText("%.2fx"));
     changed |= ImGui::SliderFloat(UiText("Smoothing"), &s.smoothing, 0.0f, 0.8f,
                                   "%.2f");

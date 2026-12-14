@@ -123,6 +123,7 @@ void ReiPan_InputShutdown(void);
 void ReiPan_InputUpdate(void);
 void ReiPan_InputQueueKeyDown(int scancode);
 int ReiPan_InputAnyKeyPressed(void);
+int ReiPan_InputPageKey(void);
 void ReiPan_InputClearKeyboard(void);
 
 // 1 if logical button `index` (0..15) is currently held by any of its sources.
@@ -251,6 +252,8 @@ int ReiPan_InputSourceFromString(const char *text, ReiPan_InputSource *out);
 }
 
 union SDL_Event;
+// Always observe focus/device changes. Only forward unclaimed button presses.
+void ReiPan_InputGamepadEvent(const SDL_Event &event);
 void ReiPan_InputPromptEvent(const SDL_Event *event);
 #endif
 

@@ -65,7 +65,6 @@ namespace {
 
 struct MpegVideo
 {
-    const AVCodec   *codec   = nullptr;
     AVCodecContext  *ctx     = nullptr;
     AVCodecParserContext *parser = nullptr;
     AVPacket        *pkt     = nullptr;
@@ -78,8 +77,12 @@ struct MpegVideo
     int              rgba_sz = 0;
 
     /* The elementary stream as it arrives, and how far the parser has got. */
-    std::vector<unsigned char> es;
+    // Keep the parser's required zero padding outside the payload count.
+    std::vector<unsigned char> es = std::vector<unsigned char>(AV_INPUT_BUFFER_PADDING_SIZE);
+    size_t PayloadSize() const { return es.size() - AV_INPUT_BUFFER_PADDING_SIZE; }
     size_t                     es_read = 0;
+    bool                       input_ended = false;
+    bool                       drain_sent = false;
 
     /* Pacing: nanoseconds per picture, and when the next one is due. */
     double  frame_ns   = 0.0;
@@ -156,21 +159,37 @@ void RepackMacroblocks(const unsigned char *rgba, int stride,
     }
 }
 
+void CloseDecoder()
+{
+    if (g_video.parser != nullptr)
+    {
+        av_parser_close(g_video.parser);
+        g_video.parser = nullptr;
+    }
+    av_frame_free(&g_video.frame);
+    av_frame_free(&g_video.spare);
+    av_packet_free(&g_video.pkt);
+    avcodec_free_context(&g_video.ctx);
+}
+
 bool EnsureOpen(void)
 {
     if (g_video.ctx != nullptr)
         return true;
 
-    g_video.codec = avcodec_find_decoder(AV_CODEC_ID_MPEG2VIDEO);
-    if (g_video.codec == nullptr)
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_MPEG2VIDEO);
+    if (codec == nullptr)
         return false;
 
-    g_video.ctx = avcodec_alloc_context3(g_video.codec);
+    g_video.ctx = avcodec_alloc_context3(codec);
     if (g_video.ctx == nullptr)
         return false;
 
-    if (avcodec_open2(g_video.ctx, g_video.codec, nullptr) < 0)
+    if (avcodec_open2(g_video.ctx, codec, nullptr) < 0)
+    {
+        CloseDecoder();
         return false;
+    }
 
     /* The demuxer hands over arbitrary PES payloads, not frame-aligned ones,
      * so the parser is what finds the picture boundaries. */
@@ -179,8 +198,12 @@ bool EnsureOpen(void)
     g_video.frame  = av_frame_alloc();
     g_video.spare  = av_frame_alloc();
 
-    return g_video.parser != nullptr && g_video.pkt != nullptr &&
-           g_video.frame != nullptr && g_video.spare != nullptr;
+    if (!g_video.parser || !g_video.pkt || !g_video.frame || !g_video.spare)
+    {
+        CloseDecoder();
+        return false;
+    }
+    return true;
 }
 
 /* `need_staging` is false on the direct path, where the scaler writes into the
@@ -225,19 +248,22 @@ bool DecodeOne(AVFrame *dst)
 {
     for (;;)
     {
-        if (avcodec_receive_frame(g_video.ctx, dst) == 0)
+        const int received = avcodec_receive_frame(g_video.ctx, dst);
+        if (received == 0)
             return true;
-
-        if (g_video.es_read >= g_video.es.size())
+        if (received == AVERROR_EOF || g_video.drain_sent)
             return false;
 
         unsigned char *out      = nullptr;
         int            out_size = 0;
-        const size_t   avail    = g_video.es.size() - g_video.es_read;
+        const size_t   avail    = g_video.PayloadSize() - g_video.es_read;
+        if (avail == 0 && !g_video.input_ended)
+            return false;
 
+        // Only the PSS end marker lets us finish the parser's final packet.
         const int used = av_parser_parse2(
             g_video.parser, g_video.ctx, &out, &out_size,
-            g_video.es.data() + g_video.es_read, (int)avail,
+            avail ? g_video.es.data() + g_video.es_read : nullptr, (int)avail,
             AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
 
         if (used < 0)
@@ -250,6 +276,13 @@ bool DecodeOne(AVFrame *dst)
             g_video.pkt->data = out;
             g_video.pkt->size = out_size;
             avcodec_send_packet(g_video.ctx, g_video.pkt);
+        }
+        else if (avail == 0)
+        {
+            // Release delayed MPEG-2 pictures one at a time on the usual clock.
+            if (avcodec_send_packet(g_video.ctx, nullptr) < 0)
+                return false;
+            g_video.drain_sent = true;
         }
         else if (used == 0)
         {
@@ -273,19 +306,17 @@ bool DecodeOne(AVFrame *dst)
 void ReiPanMpegVideoReset(void)
 {
     if (g_video.sws != nullptr)    { sws_freeContext(g_video.sws); g_video.sws = nullptr; }
-    if (g_video.parser != nullptr) { av_parser_close(g_video.parser); g_video.parser = nullptr; }
-    if (g_video.frame != nullptr)  { av_frame_free(&g_video.frame); }
-    if (g_video.spare != nullptr)  { av_frame_free(&g_video.spare); }
-    if (g_video.pkt != nullptr)    { av_packet_free(&g_video.pkt); }
-    if (g_video.ctx != nullptr)    { avcodec_free_context(&g_video.ctx); }
+    CloseDecoder();
     av_free(g_video.rgba);
 
     g_video.rgba       = nullptr;
     g_video.rgba_sz    = 0;
     g_video.sws_w      = 0;
     g_video.sws_h      = 0;
-    g_video.es.clear();
+    g_video.es.assign(AV_INPUT_BUFFER_PADDING_SIZE, 0);
     g_video.es_read    = 0;
+    g_video.input_ended = false;
+    g_video.drain_sent = false;
     g_video.frame_ns   = 0.0;
     g_video.next_due   = 0.0;
     g_video.have_first = false;
@@ -300,10 +331,7 @@ int ReiPanMpegVideoStarved(void)
 
 int ReiPanMpegVideoPending(void)
 {
-    if (g_video.es.size() <= g_video.es_read)
-        return 0;
-
-    return (int)(g_video.es.size() - g_video.es_read);
+    return (int)(g_video.PayloadSize() - g_video.es_read);
 }
 
 void ReiPanMpegVideoFeed(const u_char *data, u_int len)
@@ -311,7 +339,14 @@ void ReiPanMpegVideoFeed(const u_char *data, u_int len)
     if (data == NULL || len == 0)
         return;
 
-    g_video.es.insert(g_video.es.end(), data, data + len);
+    g_video.es.insert(g_video.es.end() - AV_INPUT_BUFFER_PADDING_SIZE, data, data + len);
+    g_video.starved = false;
+}
+
+void ReiPanMpegVideoEndInput(void)
+{
+    g_video.input_ended = true;
+    g_video.starved = false;
 }
 
 void ReiPanMpegVideoSetRate(int frame_rate_code)
@@ -326,7 +361,7 @@ int ReiPanMpegVideoGetPicture(sceMpeg *mp, sceIpuRGB32 *rgb32, int qwc)
         return 0;
 
     if (!EnsureOpen())
-        return 0;
+        return -1;
 
     /* THE FIRST CALL MUST PRODUCE NOTHING, and this is not an optimisation.
      *
@@ -458,6 +493,7 @@ int ReiPanMpegVideoGetPicture(sceMpeg *mp, sceIpuRGB32 *rgb32, int qwc)
 
 void ReiPanMpegVideoReset(void) {}
 void ReiPanMpegVideoFeed(const u_char *data, u_int len) { (void)data; (void)len; }
+void ReiPanMpegVideoEndInput(void) {}
 int  ReiPanMpegVideoPending(void) { return 0; }
 int  ReiPanMpegVideoStarved(void) { return 1; }
 void ReiPanMpegVideoSetRate(int frame_rate_code) { (void)frame_rate_code; }

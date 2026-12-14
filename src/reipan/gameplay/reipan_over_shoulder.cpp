@@ -49,6 +49,8 @@ float TickResponse(float fraction)
 constexpr float kPitchMinDeg = -40.0f;
 constexpr float kPitchMaxDeg = 35.0f;
 constexpr float kDefaultPitchDeg = -8.0f;
+constexpr float kDefaultTurnDeg = 9.7f;
+constexpr int   kQuickTurnTicks = 9 * kGameTicksPerDiscFrame; // 0.3 seconds
 
 /* Right-stick speed at full tilt, degrees a tick. */
 constexpr float kStickYawDeg = 6.4f / kGameTicksPerDiscFrame;
@@ -130,7 +132,11 @@ constexpr float kPivotSnap = 14.0f;
  * short the boom gets. */
 constexpr float kLookDistance = 40.0f;
 
-constexpr unsigned short kPadR3 = 0x0400;   // FF2-internal bit (sdk/libpad.cpp)
+// Logical masks after player bindings (sdk/libpad.cpp).
+constexpr unsigned short kPadL3 = 0x0200;
+constexpr unsigned short kPadR3 = 0x0400;
+constexpr unsigned short kPadL1 = 0x0004;
+constexpr unsigned short kPadStart = 0x0800;
 
 /* ---- state --------------------------------------------------------------- */
 
@@ -162,7 +168,7 @@ float g_event_last_pos[3];
 int   g_guide_pending = 0;       // a new shot not looked towards yet
 int   g_guide_ticks = 0;
 float g_guide_yaw = 0.0f;
-float g_guide_pitch = 0.0f;
+float g_guide_target[3];         // world point captured once per event shot
 int   g_recenter = 0;
 
 /* The game's own camera, kept while this one is on screen, so its cameras
@@ -186,6 +192,21 @@ float g_blend_i[3];
 float g_move_ref = 0.0f;
 int   g_move_latched = 0;
 int   g_move_src_prev = -1;
+
+struct ShoulderMovement
+{
+    bool sampled = false;
+    // Automatic yaw must not steer a held lateral input around in circles.
+    bool following = false;
+    float move_input = 10.0f;
+    bool run_toggle = false;
+    bool was_backward = false;
+    bool hold_direction = false;
+    float turn_input = 0.0f;
+    float turn_start = 0.0f;
+    int turn_ticks = 0;
+};
+ShoulderMovement g_movement;
 
 /* Where the player was when this camera last had the screen. */
 int   g_resume_valid = 0;
@@ -298,6 +319,13 @@ int PlayerInHand(const PLYR_WRK *plyr)
     return !IsLockTblOn(3) && !IsLockTblOn(4) && !IsPadLocked(0);
 }
 
+bool FreeToWalk(const PLYR_WRK *plyr)
+{
+    return PlayerInOrdinaryControl(plyr) && plyr->mode == PLYR_MODE_NORMAL &&
+           plyr->status != 1 && plyr->status != 3 && plyr->status != 4 &&
+           PlayerInHand(plyr) && (plyr->flags2 & (0x3c00000 | 0x3f0)) == 0;
+}
+
 /* ---- camera geometry ----------------------------------------------------- */
 
 void TargetPivot(float out[3])
@@ -404,7 +432,7 @@ void Activate()
     {
         g_guide_ticks = 0;
         g_yaw = plyr->rot[1];
-        g_pitch = Deg(kDefaultPitchDeg);
+        g_pitch = Deg(g_set.rest_pitch_deg);
         ClampPitch();
         g_boom = g_set.distance;
         g_boom_hold = 0;
@@ -451,7 +479,7 @@ int UpdateLook()
 
     if (yaw_in != 0.0f)
     {
-        g_yaw += yaw_in * Deg(kStickYawDeg) * g_set.sensitivity;
+        g_yaw += yaw_in * Deg(kStickYawDeg) * g_set.sensitivity * g_set.stick_yaw_speed;
         moved = 1;
     }
     if (pitch_in != 0.0f)
@@ -463,7 +491,7 @@ int UpdateLook()
         {
             pitch_in = -pitch_in;
         }
-        g_pitch += pitch_in * Deg(kStickPitchDeg) * g_set.sensitivity;
+        g_pitch += pitch_in * Deg(kStickPitchDeg) * g_set.sensitivity * g_set.stick_pitch_speed;
         moved = 1;
     }
 
@@ -483,6 +511,7 @@ int UpdateLook()
 
     if (moved)
     {
+        g_movement.following = false;
         g_look_idle = 0;
         g_recenter = 0;
     }
@@ -491,6 +520,25 @@ int UpdateLook()
         g_look_idle++;
     }
     return moved;
+}
+
+bool UpdateQuickTurn(int looked)
+{
+    if (looked || (pad_wrk[0].trg & kPadR3))
+    {
+        g_movement.turn_ticks = 0;
+        g_movement.hold_direction = false;
+    }
+    if (!g_movement.turn_ticks)
+        return false;
+
+    --g_movement.turn_ticks;
+    const float t = 1.0f - (float)g_movement.turn_ticks / kQuickTurnTicks;
+    g_yaw = Wrap(g_movement.turn_start + kPi * t * t * (3.0f - 2.0f * t));
+    g_pitch += (Deg(g_set.rest_pitch_deg) - g_pitch) * TickResponse(0.36f);
+    g_look_idle = 0;
+    g_guide_ticks = 0;
+    return true;
 }
 
 void UpdateRecenter(const PLYR_WRK *plyr)
@@ -504,10 +552,11 @@ void UpdateRecenter(const PLYR_WRK *plyr)
         return;
     }
     const float delta = Wrap(plyr->rot[1] - g_yaw);
+    g_movement.following = g_movement.move_input != 10.0f;
     g_yaw = Wrap(g_yaw + delta * TickResponse(kRecenterRate));
-    g_pitch += (Deg(kDefaultPitchDeg) - g_pitch) * TickResponse(kRecenterRate);
+    g_pitch += (Deg(g_set.rest_pitch_deg) - g_pitch) * TickResponse(kRecenterRate);
     ClampPitch();
-    if (fabsf(delta) < Deg(0.5f))
+    if (fabsf(delta) < Deg(0.5f) && fabsf(Deg(g_set.rest_pitch_deg) - g_pitch) < Deg(0.5f))
     {
         g_recenter = 0;
     }
@@ -515,7 +564,7 @@ void UpdateRecenter(const PLYR_WRK *plyr)
 
 void AutoFollow(const PLYR_WRK *plyr)
 {
-    if (!g_set.auto_follow || g_recenter || g_guide_ticks > 0 ||
+    if (!g_set.auto_follow || g_recenter || g_guide_ticks > 0 || g_movement.hold_direction ||
         g_look_idle < kAutoFollowDelay)
     {
         return;
@@ -534,39 +583,25 @@ void AutoFollow(const PLYR_WRK *plyr)
     {
         return;
     }
+    g_movement.following = g_movement.move_input != 10.0f;
     g_yaw = Wrap(g_yaw + delta * TickResponse(kAutoFollowRate));
 }
 
 /* ---- the Scare camera ------------------------------------------------------ */
 
-/* Turn towards `target`, once, unless it is on screen already or too close to
- * the player to be anything but her. */
+/* BuildCamera raises the look target after placing the camera on its boom. */
+float ViewPitch(float pitch)
+{
+    if (g_set.target_height == 0.0f)
+        return pitch;
+    return atan2f(sinf(pitch) + g_set.target_height / kLookDistance, cosf(pitch));
+}
+
+/* Keep the subject of this shot even if the scripted camera pans away. */
 void StartGuide(const float target[3])
 {
-    float from[3];
-    TargetPivot(from);
-    const float dx = target[0] - from[0];
-    const float dy = target[1] - from[1];
-    const float dz = target[2] - from[2];
-    const float horiz = sqrtf(dx * dx + dz * dz);
-    if (horiz < kGuideMinDist)
-    {
-        return;
-    }
-    /* Positive pitch looks up, and Y grows down. */
-    const float yaw = atan2f(dx, dz);
-    const float pitch = Clamp(atan2f(-dy, horiz), Deg(kPitchMinDeg), Deg(kPitchMaxDeg));
-    const float fov = Deg(g_set.fov_deg);
-    if (fabsf(Wrap(yaw - g_yaw)) < fov * kGuideVisibleYaw &&
-        fabsf(pitch - g_pitch) < fov * kGuideVisiblePitch)
-    {
-        return;
-    }
-    g_guide_yaw = yaw;
-    g_guide_pitch = pitch;
+    memcpy(g_guide_target, target, sizeof(g_guide_target));
     g_guide_ticks = kGuideTicks;
-    g_recenter = 0;
-    g_look_idle = 0;
 }
 
 void UpdateGuide(int player_looked)
@@ -575,18 +610,58 @@ void UpdateGuide(int player_looked)
     {
         return;
     }
-    if (player_looked || g_recenter)
+    if (player_looked || g_recenter || (pad_wrk[0].trg & kPadR3))
     {
         g_guide_ticks = 0;
         return;
     }
-    const float dyaw = Wrap(g_guide_yaw - g_yaw);
-    const float dpitch = g_guide_pitch - g_pitch;
-    g_yaw = Wrap(g_yaw + dyaw * TickResponse(kGuideRate));
-    g_pitch += dpitch * TickResponse(kGuideRate);
+    // The first collision pass decides visibility and supplies the first yaw.
+    if (g_guide_ticks < kGuideTicks)
+        g_yaw = Wrap(g_yaw + Wrap(g_guide_yaw - g_yaw) * TickResponse(kGuideRate));
+}
+
+/* Use this tick's resolved eye, including pivot smoothing, shoulder clearance,
+ * boom hold/recovery and floor/ceiling clamps. Adjust the sight line here and
+ * let the next collision pass place the boom at the new pitch. */
+void AimGuide(const float eye[3], const float shoulder[3], float allowed)
+{
+    const float dx = g_guide_target[0] - g_pivot[0];
+    const float dz = g_guide_target[2] - g_pivot[2];
+    const float distance = sqrtf(dx * dx + dz * dz);
+    if (distance < kGuideMinDist)
+    {
+        g_guide_ticks = 0;
+        return;
+    }
+    // Resolve the lateral offset of the shoulder along the new heading.
+    const float side = (shoulder[0] - g_pivot[0]) * cosf(g_yaw) -
+                       (shoulder[2] - g_pivot[2]) * sinf(g_yaw);
+    g_guide_yaw = atan2f(dx, dz) - asinf(Clamp(side / distance, -1.0f, 1.0f));
+    const float eye_dx = g_guide_target[0] - eye[0];
+    const float eye_dz = g_guide_target[2] - eye[2];
+    const float yaw_error = fabsf(Wrap(atan2f(eye_dx, eye_dz) - g_yaw));
+    const float horizontal = hypotf(eye_dx, eye_dz);
+    const float aim = atan2f(eye[1] - g_guide_target[1], horizontal);
+    if (g_guide_ticks == kGuideTicks)
+    {
+        const float fov = Deg(g_set.fov_deg);
+        if (yaw_error < fov * kGuideVisibleYaw &&
+            fabsf(aim - ViewPitch(g_pitch)) < fov * kGuideVisiblePitch)
+        {
+            g_guide_ticks = 0;
+            return;
+        }
+        g_look_idle = 0;
+    }
+
+    // Invert ViewPitch for the angle from the resolved eye to the subject.
+    const float pitch = aim - asinf(g_set.target_height / kLookDistance * cosf(aim));
+    g_pitch += (Clamp(pitch, Deg(kPitchMinDeg), Deg(kPitchMaxDeg)) - g_pitch) * TickResponse(kGuideRate);
     ClampPitch();
     g_guide_ticks--;
-    if (fabsf(dyaw) < Deg(kGuideDoneDeg) && fabsf(dpitch) < Deg(kGuideDoneDeg))
+    if (g_blend == 0 && g_boom_hold == 0 && fabsf(allowed - g_boom) < 0.05f &&
+        fabsf(Wrap(g_guide_yaw - g_yaw)) < Deg(kGuideDoneDeg) &&
+        yaw_error < Deg(kGuideDoneDeg) && fabsf(aim - ViewPitch(g_pitch)) < Deg(kGuideDoneDeg))
     {
         g_guide_ticks = 0;
     }
@@ -706,10 +781,17 @@ void BuildCamera(float out_p[3], float out_i[3])
     out_p[1] = Clamp(out_p[1], plyr->pos[1] - kMaxHeight,
                      plyr->pos[1] - kMinHeight);
 
+    if (g_guide_ticks > 0)
+    {
+        AimGuide(out_p, start, allowed);
+        Forward(forward);
+    }
+
     for (int i = 0; i < 3; i++)
     {
         out_i[i] = out_p[i] + forward[i] * kLookDistance;
     }
+    out_i[1] -= g_set.target_height;
 
     /* How far the camera is from her body's axis, if it is level with her. */
     float body_distance = 1.0e9f;
@@ -772,9 +854,9 @@ void UpdateMoveReference(float stock_yaw, int stick_held)
     {
         g_move_latched = 0;
     }
-    if (!g_move_latched)
+    if (!g_move_latched && !g_movement.following)
     {
-        g_move_ref = reference;
+        g_move_ref = g_movement.hold_direction ? g_movement.turn_start : reference;
     }
     g_move_src_prev = source;
 }
@@ -797,6 +879,13 @@ void ReiPan_OverShoulderDefaults(ReiPan_OverShoulderSettings *out)
     out->fov_deg = 60.0f;
     out->sensitivity = 1.0f;
     out->smoothing = 0.3f;
+    out->quick_turn = 0;
+    out->l3_run = 0;
+    out->turn_speed_deg = kDefaultTurnDeg;
+    out->rest_pitch_deg = kDefaultPitchDeg;
+    out->stick_yaw_speed = 1.0f;
+    out->stick_pitch_speed = 1.0f;
+    out->target_height = 0.0f;
 }
 
 void ReiPan_OverShoulderGetSettings(ReiPan_OverShoulderSettings *out)
@@ -825,6 +914,17 @@ void ReiPan_OverShoulderSetSettings(const ReiPan_OverShoulderSettings *in)
     s.sensitivity =
         Clamp(isfinite(s.sensitivity) ? s.sensitivity : 1.0f, 0.25f, 3.0f);
     s.smoothing = Clamp(isfinite(s.smoothing) ? s.smoothing : 0.3f, 0.0f, 0.8f);
+    s.quick_turn = s.quick_turn ? 1 : 0;
+    if (s.l3_run < 0 || s.l3_run > 2)
+        s.l3_run = 0;
+    s.turn_speed_deg = Clamp(isfinite(s.turn_speed_deg) ? s.turn_speed_deg : kDefaultTurnDeg, 1.0f, 30.0f);
+    s.rest_pitch_deg = Clamp(isfinite(s.rest_pitch_deg) ? s.rest_pitch_deg : kDefaultPitchDeg,
+                             kPitchMinDeg, kPitchMaxDeg);
+    s.stick_yaw_speed = Clamp(isfinite(s.stick_yaw_speed) ? s.stick_yaw_speed : 1.0f, 0.1f, 3.0f);
+    s.stick_pitch_speed = Clamp(isfinite(s.stick_pitch_speed) ? s.stick_pitch_speed : 1.0f, 0.1f, 3.0f);
+    s.target_height = Clamp(isfinite(s.target_height) ? s.target_height : 0.0f, -10.0f, 10.0f);
+    if (s.quick_turn != g_set.quick_turn || s.l3_run != g_set.l3_run)
+        g_movement = {};
     ReiPan_OverShoulderSetEnabled(s.enabled);
     g_set = s;
 }
@@ -849,6 +949,7 @@ void ReiPan_OverShoulderSetEnabled(int enabled)
     g_set.enabled = enabled;
     if (!enabled)
     {
+        g_movement = {};
         g_active = 0;
         g_was_active = 0;
         g_hide_model = 0;
@@ -967,6 +1068,7 @@ void ReiPan_OverShoulderCameraCtrl(void)
     if (!g_set.enabled || plyr == nullptr ||
         (g_game_camera != REIPAN_OTS_CAM_MAP && !over_event && !door_shot))
     {
+        g_movement = {};
         g_was_active = 0;
         return;
     }
@@ -974,6 +1076,7 @@ void ReiPan_OverShoulderCameraCtrl(void)
 
     if (!g_was_active || g_pivot_owner != plyr)
     {
+        g_movement = {};
         Activate();
     }
     g_active = 1;
@@ -989,12 +1092,19 @@ void ReiPan_OverShoulderCameraCtrl(void)
         g_guide_pending = 0;
     }
 
+    // Menu phases can keep CameraMain running while skipping PlayerMain.
+    if (!g_movement.sampled || !FreeToWalk(plyr))
+        g_movement = {};
+    g_movement.sampled = false;
     if (PlayerInOrdinaryControl(plyr))
     {
         const int looked = UpdateLook();
-        UpdateRecenter(plyr);
-        UpdateGuide(looked);
-        AutoFollow(plyr);
+        if (!UpdateQuickTurn(looked))
+        {
+            UpdateRecenter(plyr);
+            UpdateGuide(looked);
+            AutoFollow(plyr);
+        }
     }
     else
     {
@@ -1004,11 +1114,10 @@ void ReiPan_OverShoulderCameraCtrl(void)
             g_look_idle++;
         }
     }
-    g_debug.guiding = g_guide_ticks > 0;
-
     float p[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float t[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     BuildCamera(p, t);
+    g_debug.guiding = g_guide_ticks > 0;
     ApplyBlend(p, t);
 
     /* The sound listener's velocity is taken from the camera's last
@@ -1035,10 +1144,82 @@ int ReiPan_OverShoulderActive(void)
     return g_active;
 }
 
+// PlayerMain sees the door unlock one tick before CameraMain takes over.
+// Use the exit facing immediately so the cut cannot latch the entry yaw.
+static bool ResumingAtDoor()
+{
+    return !g_active && MapDoorModeIsOpen() && PlayerInHand(Player());
+}
+
 int ReiPan_OverShoulderOwnsMovement(void)
 {
     EnsureSettings();
-    return g_set.enabled && g_active && PlayerInOrdinaryControl(Player());
+    return g_set.enabled && (g_active || ResumingAtDoor()) && PlayerInOrdinaryControl(Player());
+}
+
+int ReiPan_OverShoulderMovement(float direction)
+{
+    const PLYR_WRK *plyr = Player();
+    if (!g_active || g_pivot_owner != plyr || !FreeToWalk(plyr) || GetSysWrk()->count - g_ctrl_tick > 1u)
+    {
+        g_movement = {};
+        return 0;
+    }
+
+    g_movement.sampled = true;
+    const bool moving = direction != 10.0f;
+    if (!moving || g_guide_ticks > 0 || fabsf(Wrap(direction - g_movement.move_input)) > Deg(35.0f))
+        g_movement.following = false;
+    if (!g_movement.following)
+        g_movement.move_input = direction;
+
+    if (!g_set.quick_turn && !g_set.l3_run)
+        return 0;
+    if (IsLockTblOn(5))
+    {
+        g_movement.run_toggle = false;
+        g_movement.was_backward = false;
+        g_movement.hold_direction = false;
+        g_movement.turn_ticks = 0;
+        return 0;
+    }
+    const bool backward = moving && fabsf(direction) >= Deg(135.0f);
+    if (!moving || fabsf(Wrap(direction - g_movement.turn_input)) > Deg(35.0f))
+        g_movement.hold_direction = false;
+
+    // Back must already be held. Keep its world heading as the camera turns.
+    const PAD_WRK &pad = pad_wrk[0];
+    if (g_set.quick_turn && backward && g_movement.was_backward && !g_movement.turn_ticks &&
+        !g_movement.hold_direction && !g_move_latched && (pad.trg & pad_key[PAD_KEY_02]))
+    {
+        g_movement.turn_start = g_yaw;
+        g_movement.following = false;
+        g_movement.turn_input = direction;
+        g_movement.hold_direction = true;
+        g_movement.turn_ticks = kQuickTurnTicks;
+        g_recenter = 0;
+        g_guide_pending = 0;
+    }
+    g_movement.was_backward = backward;
+
+    if (!moving)
+    {
+        g_movement.run_toggle = false;
+        return 0;
+    }
+    // Reserve L3 chords without cancelling a run already toggled on.
+    if ((pad.held & kPadL3) && (pad.held & (kPadR3 | kPadL1 | kPadStart)))
+        return 0;
+    if (g_set.l3_run == 2 && (pad.trg & kPadL3))
+        g_movement.run_toggle = !g_movement.run_toggle;
+    return g_movement.run_toggle || (g_set.l3_run == 1 && (pad.held & kPadL3));
+}
+
+float ReiPan_OverShoulderTurnLimit(void)
+{
+    if (g_active && FreeToWalk(Player()) && g_set.turn_speed_deg != kDefaultTurnDeg)
+        return Deg(g_set.turn_speed_deg);
+    return 0.16929692f;
 }
 
 int ReiPan_OverShoulderMoveYaw(float stock_yaw, int stick_held, float *yaw)
@@ -1049,6 +1230,15 @@ int ReiPan_OverShoulderMoveYaw(float stock_yaw, int stick_held, float *yaw)
         g_move_latched = 0;
         g_move_src_prev = -1;
         return 0;
+    }
+    if (ResumingAtDoor())
+    {
+        g_resume_valid = 0;
+        g_move_src_prev = 0;
+        g_move_latched = 0;
+        g_move_ref = Player()->rot[1];
+        *yaw = g_move_ref;
+        return 1;
     }
     UpdateMoveReference(stock_yaw, stick_held);
     if (!g_active && !g_move_latched)
@@ -1067,7 +1257,7 @@ void ReiPan_OverShoulderFinderStart(float *facing, float *pitch)
     }
     *facing = g_yaw;
     /* The viewfinder's own range is -60..60 degrees. */
-    *pitch = Clamp(g_pitch, Deg(-45.0f), Deg(45.0f));
+    *pitch = Clamp(ViewPitch(g_pitch), Deg(-45.0f), Deg(45.0f));
 }
 
 int ReiPan_OverShoulderHidePlayer(void)

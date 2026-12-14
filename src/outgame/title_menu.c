@@ -22,6 +22,7 @@
 #include "outgame/title_menu.h"
 
 #include <new>                              // operator new / delete
+#include <SDL3/SDL_events.h>
 
 #include "common/cmn_fade_layer.h"          // GetCmnFadeLayer, CmnFadeLayer*
 #include "graphics/graph2d/g2d_debug.h"     // DispSqrRect
@@ -65,7 +66,12 @@ enum
 static constexpr int title_diff_mouse_item = 0x5000;
 
 static const char *const title_menu_sprites[] = { "R newgame", "R loadgame", "R albm", "R opt" };
-static constexpr int title_menu_count = sizeof(title_menu_sprites) / sizeof(title_menu_sprites[0]);
+static constexpr int title_exit = sizeof(title_menu_sprites) / sizeof(title_menu_sprites[0]);
+#ifdef REIPAN_SLPS_25544_CHS
+static constexpr int title_menu_count = title_exit + 1;
+#else
+static constexpr int title_menu_count = title_exit;
+#endif
 
 // System SEs (SYS_BASE_BD) and the menu start bank's SE.
 enum
@@ -287,6 +293,25 @@ static void TitleDrawSprite(int handle, const char *name, int x, int y, u_int rg
                         alpha, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f);
 }
 
+static void TitleDrawMenuEntry(int handle, int item, const int *xy, u_int rgb, float alpha)
+{
+    if ((u_int)item < title_exit)
+    {
+        TitleDrawSprite(handle, title_menu_sprites[item], xy[0], xy[1], rgb, alpha);
+        return;
+    }
+#ifdef REIPAN_SLPS_25544_CHS
+    // 退出游戏 uses the same disc font as the title's start prompt.
+    static u_char text[] = {0xf4, 0x3d, 0x70, 0xf3, 0x62, 0xf3, 0x63, MSG_CODE_END};
+    DISP_STR disp;
+    MsgDispStrInit(&disp, text, (xy[0] + xy[6]) / 2, xy[1] + 4, 0x2d, (int)(alpha * 128), 0x20, 0, 0);
+    MsgSetArrange(&disp, 2);
+    MsgSetColorRGB(&disp, 0xce, 0xdc, 0xe3);
+    PrintMsgZ(&disp, 1);
+    SetDefaultGsDrawState();
+#endif
+}
+
 // Item "menu": the title menu entry under cursor 0x11, cross-faded with the
 // one before through title_menu_obj. FF3 0x0025e3f0 (no Ghidra function
 // before 2026-10-14: it follows one_Title_NewGame).
@@ -309,7 +334,7 @@ static int TitleMenuItemDrawCallback(const B2D_HOOK_ARGS *args)
     if ((u_int)item < title_menu_count)
     {
         int fade = (int)((float)obj->GetFade() * obj->scale);
-        TitleDrawSprite(handle, title_menu_sprites[item], xy[0], xy[1], rgb, (float)fade * (1.0f / 128.0f) * alpha);
+        TitleDrawMenuEntry(handle, item, xy, rgb, (float)fade * (1.0f / 128.0f) * alpha);
         obj = title_menu_obj;
     }
 
@@ -317,7 +342,7 @@ static int TitleMenuItemDrawCallback(const B2D_HOOK_ARGS *args)
     if ((u_int)item < title_menu_count)
     {
         int fade = (int)((float)(obj->fade_max - obj->GetFade()) * obj->scale);
-        TitleDrawSprite(handle, title_menu_sprites[item], xy[0], xy[1], rgb, (float)fade * (1.0f / 128.0f) * alpha);
+        TitleDrawMenuEntry(handle, item, xy, rgb, (float)fade * (1.0f / 128.0f) * alpha);
     }
 
     SetDefaultGsDrawState();
@@ -724,7 +749,7 @@ static void TitleMenuMouse(const char *arrows)
 int one_Title_Menu(void)
 {
     // Title_NewGame, Story_Main (load game), album and Option_Main.
-    static const short next[title_menu_count] = { 51, 9, 8, 7 };
+    static const short next[title_exit] = { 51, 9, 8, 7 };
     int pos;
 
     // PC: Options is the port's RmlUi options screen (reipan_rml_options.h)
@@ -743,6 +768,13 @@ int one_Title_Menu(void)
         pos = MenuCsrGetPos(TITLE_CSR_MENU);
         if ((u_int)pos >= title_menu_count)
             return 0;
+        if (pos == title_exit)
+        {
+            SDL_Event quit{};
+            quit.type = SDL_EVENT_QUIT;
+            SDL_PushEvent(&quit);
+            return 0;
+        }
         if (pos == 3 && ReiPan_RmlOptionsOpen(REIPAN_RML_OPTIONS_FROM_TITLE))  // PC
             return 0;
         // Unlock All opens the post-clear menu, which has its own difficulty selection.

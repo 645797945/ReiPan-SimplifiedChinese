@@ -88,11 +88,12 @@ static int SaveLoadScrHandle(void)
     return BpCtlGetHandleByFileNo(SaveLoadScrFile());
 }
 
-// McLoadGame steps that hide the slots (5, 12, 13 of the slot screen).
+// Hide the previous page as soon as the next page starts loading.
 static int SaveLoadScrIsHideStep(void)
 {
     return mc_load_wrk.mode == MC_LOAD_MODE_SLOTS
-        && (mc_load_wrk.step == 5 || mc_load_wrk.step == 12 || mc_load_wrk.step == 13);
+        && (mc_load_wrk.step == MLG_STEP_SNAP_LOAD_INIT || mc_load_wrk.step == MLG_STEP_SNAP_LOAD_WAIT
+            || mc_load_wrk.step == MLG_STEP_ERROR_INIT || mc_load_wrk.step == MLG_STEP_ERROR_WAIT);
 }
 
 // The text item value the info hooks pass on (EE item +0x124).
@@ -124,8 +125,7 @@ static void SaveLoadScrFadeUpdate(void)
     }
     for (int i = 0; i < SAVE_LOAD_SLOTS; i++)
     {
-        if (mc_load_wrk.tex[i] == nullptr || mc_load_wrk.chap_tex[i] == nullptr
-            || mc_load_wrk.snap_file[i] < 0 || mc_load_wrk.chap_file[i] < 0)
+        if (mc_load_wrk.slot_flg[i] != 1)
         {
             if (save_load_scr_alpha[i] != 0)
                 save_load_scr_alpha[i] = 0;
@@ -145,9 +145,7 @@ static int SaveLoadScrIsSlotShown(int slot)
 {
     if (SaveLoadScrIsHideStep())
         return 0;
-    return GetMemoryCardPlayDataFlg(slot) != 0
-        && mc_load_wrk.snap_file[slot] >= 0 && mc_load_wrk.chap_file[slot] >= 0
-        && mc_load_wrk.tex[slot] != nullptr && mc_load_wrk.chap_tex[slot] != nullptr;
+    return GetMemoryCardPlayDataFlg(slot) == 1;
 }
 
 // FF3 0x00130b60.
@@ -194,7 +192,7 @@ static int SaveLoadScrDrawThumb(const B2D_HOOK_ARGS *args)
         int pri = SaveLoadScrDrawPri();
 
         SetCurColorPacked((u_int)args->t3);
-        SaveInfoDrawThumb(mc_load_wrk.tex[slot], xy[0], xy[1],
+        SaveInfoDrawThumb(slot, mc_load_wrk.tex[slot], xy[0], xy[1],
                           (u_char)SaveLoadScrFadeAlpha(slot, (int)args->stack[2]), pri);
         SetDefaultGsDrawState();
     }
@@ -214,18 +212,19 @@ static void SaveLoadScrSetThumbHooks(void)
     }
 }
 
-// Item "slot_M": memory card slot 1, centred.
+static int SaveLoadScrIsSelectStep(void);
+
+// Item "slot_M": the page label stays visible independently of the slot fade.
 // FF3 0x00130dc8.
 // callcheck: B2dGetDrawItem (SaveLoadScrDrawPri)
 static int SaveLoadScrDrawCardSlot(const B2D_HOOK_ARGS *args)
 {
     const int *xy   = (const int *)args->t1;
-    int        slot = mc_load_wrk.slot;
     int        pri  = SaveLoadScrDrawPri();
 
     SetCurColorPacked((u_int)args->t3);
-    SaveInfoPrintCardSlot(0, (xy[0] + xy[6]) / 2, xy[1], (int)args->a1,
-                          SaveLoadScrFadeAlpha(slot, (int)args->stack[2]), pri);
+    SaveInfoPrintPage((xy[0] + xy[6]) / 2, xy[1], (int)args->stack[2], pri,
+                      SaveLoadScrIsSelectStep() && SaveLoadScrMsgIsOpen() ? mc_load_wrk.slot_flg : nullptr);
     SetDefaultGsDrawState();
     return 0;
 }

@@ -291,6 +291,8 @@ static int DemuxOnePacket(sceMpeg *mp, const void *buff)
 
     if (id == PES_ID_END)
     {
+        if (!mpeg_end)
+            ReiPanMpegVideoEndInput();
         mpeg_end = 1;
         return 4;
     }
@@ -490,9 +492,7 @@ int sceMpegGetPicture(sceMpeg *mp, sceIpuRGB32 *rgb32, int qwc)
      * in Y-first order -- because that is what ldimage.c's chain indexes, and
      * it paces itself off the stream's frame rate because this is called once
      * per game frame rather than once per picture. */
-    {
-        const int got = ReiPanMpegVideoGetPicture(mp, rgb32, qwc);
-    }
+    const int got = ReiPanMpegVideoGetPicture(mp, rgb32, qwc);
 
     /* The housekeeping is the real library's own: the Nodata callback retires
      * the slice of demuxBuff the IPU has finished with and queues the next.
@@ -524,7 +524,7 @@ int sceMpegGetPicture(sceMpeg *mp, sceIpuRGB32 *rgb32, int qwc)
         }
     }
 
-    return 0;
+    return got < 0 ? -1 : 0;
 }
 
 }

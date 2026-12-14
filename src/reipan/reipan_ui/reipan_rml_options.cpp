@@ -1331,6 +1331,18 @@ Page ControlsPage()
         [] { return std::clamp((int)GameOptions().pad_cfg, 0, 2); },
         [](int value) { GameOptions().pad_cfg = (signed char)value; }));
 
+    auto deadzone = [](const char *label, int *setting) {
+        Row row = Slider(label, Fixed("Ignore stick drift near the center. 0% keeps the original response."),
+                         0.0f, REIPAN_STICK_DEADZONE_MAX, 1.0f,
+                         [setting] { return (float)*setting; },
+                         [setting](float value) { *setting = (int)std::lround(value); },
+                         Percent(1.0f));
+        row.input_setting = true;
+        return row;
+    };
+    rows.push_back(deadzone("Left stick deadzone", &reipan_config.left_stick_deadzone));
+    rows.push_back(deadzone("Right stick deadzone", &reipan_config.right_stick_deadzone));
+
     rows.push_back(Heading("Mouse"));
     rows.push_back(Toggle(
         "Mouse look",
@@ -1491,6 +1503,8 @@ Page ControlsPage()
 
         const auto &config = *ReiPan_ConfigGetDefaults();
         reipan_config.finder_dpad_mode = config.finder_dpad_mode;
+        reipan_config.left_stick_deadzone = config.left_stick_deadzone;
+        reipan_config.right_stick_deadzone = config.right_stick_deadzone;
         EditMouse([&config](ReiPan_GameMouseSettings &s) {
             s.look = config.mouse.look;
             s.sensitivity = config.mouse.sensitivity;
@@ -2421,6 +2435,23 @@ Page CameraPage()
         "Point of view.",
         &ReiPan_OverShoulderSettings::invert_y, "Normal", "Reverse"));
 
+    rows.push_back(CameraToggle(
+        "180 degree turn", "Press Run while moving backwards to turn around.",
+        &ReiPan_OverShoulderSettings::quick_turn, "Off", "On"));
+    rows.push_back(When(
+        Choice("L3 run", Fixed("Hold L3 to run or press it to toggle running until you stop."),
+               {"Off", "Hold", "Toggle"},
+               [] { return CameraSettings().l3_run; },
+               [](int value) {
+                   EditCamera([value](ReiPan_OverShoulderSettings &s) {
+                       s.l3_run = value;
+                   });
+               }),
+        CameraOn));
+    rows.push_back(CameraSlider("Character turn speed", "How fast the character turns while moving.",
+                                1.0f, 30.0f, 0.1f,
+                                &ReiPan_OverShoulderSettings::turn_speed_deg, "%.1f"));
+
     rows.push_back(Heading("Framing"));
     rows.push_back(CameraSlider("Distance", "How far behind her the camera hangs.",
                                 10.0f, 45.0f, 0.5f,
@@ -2428,6 +2459,12 @@ Page CameraPage()
     rows.push_back(CameraSlider("Height", "How high above her feet it looks from.",
                                 10.0f, 32.0f, 0.5f,
                                 &ReiPan_OverShoulderSettings::height, "%.1f"));
+    rows.push_back(CameraSlider("Target height", "Raise or lower the point the camera looks at.",
+                                -10.0f, 10.0f, 0.5f,
+                                &ReiPan_OverShoulderSettings::target_height, "%.1f"));
+    rows.push_back(CameraSlider("Default pitch", "Vertical angle when the camera recenters.",
+                                -40.0f, 35.0f, 1.0f,
+                                &ReiPan_OverShoulderSettings::rest_pitch_deg, "%.0f"));
     rows.push_back(CameraSlider("Shoulder offset", "How far to the side of her it sits.",
                                 0.0f, 12.0f, 0.25f,
                                 &ReiPan_OverShoulderSettings::side, "%.2f"));
@@ -2437,6 +2474,12 @@ Page CameraPage()
     rows.push_back(CameraSlider("Look speed", "How fast the right stick turns it.",
                                 0.25f, 3.0f, 0.05f,
                                 &ReiPan_OverShoulderSettings::sensitivity, "%.2fx"));
+    rows.push_back(CameraSlider("Stick horizontal speed", "Scale horizontal camera speed for the right stick.",
+                                0.1f, 3.0f, 0.05f,
+                                &ReiPan_OverShoulderSettings::stick_yaw_speed, "%.2fx"));
+    rows.push_back(CameraSlider("Stick vertical speed", "Scale vertical camera speed for the right stick.",
+                                0.1f, 3.0f, 0.05f,
+                                &ReiPan_OverShoulderSettings::stick_pitch_speed, "%.2fx"));
     rows.push_back(CameraSlider("Smoothing", "How far the camera lags her movement.",
                                 0.0f, 0.8f, 0.05f,
                                 &ReiPan_OverShoulderSettings::smoothing, "%.2f"));

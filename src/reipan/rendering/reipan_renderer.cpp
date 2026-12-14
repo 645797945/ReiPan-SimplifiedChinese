@@ -1212,7 +1212,6 @@ struct CaptureSlot
     bool valid;         /* usable by subsequent draws in the logical frame */
     uint64_t capture_order;
     uint64_t recorded_order;
-    unsigned long long written_frame = 0;
     /* Drawn into as well as copied into (ReiPan_RendererBeginWorkFrame): then
      * it is the render target's full size, so it can share the frame's depth
      * buffer and sample count. */
@@ -1800,7 +1799,7 @@ GsScissor g_gs_scissor = {0, 0, kLogicalWidth - 1, kLogicalHeight - 1};
 
 TextureEntry *GetTexture(const sceGsTex0 *tex0, bool raw_alpha = false);
 /* Defined beside the pause capture, used from UpdateViewExtend() above it. */
-bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height, bool only_missing = false);
+bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height);
 /* Beside RecordGsCapture(), likewise used from UpdateViewExtend(). */
 bool EnsureRoomGlowTextures(Uint32 render_width, Uint32 render_height);
 /* Whether draws are going into a work frame that keeps its own pixels
@@ -4281,6 +4280,8 @@ void PumpEvents()
     while (ReiPan_HostPollEvent(&event))
     {
         NoteCursorActivity(event);
+        if (event.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+            ReiPan_InputGamepadEvent(event);
         if (ReiPanRmlOptions::CaptureBindingEvent(event))
         {
             ReiPan_InputPromptEvent(&event);
@@ -4289,6 +4290,8 @@ void PumpEvents()
         const bool overlay_handled = ReiPanUi::ProcessEvent(&event);
         const int menu_handled = ReiPan_MenuMouseEvent(&event, ReiPan_InputMenuPointerFree(),
                                                        ReiPan_InputMenuKeysFree());
+        if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !overlay_handled && !menu_handled)
+            ReiPan_InputGamepadEvent(event);
         // A tap may begin and end between two 30 Hz pad reads.
         if (!menu_handled && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
             (event.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0)
@@ -6126,21 +6129,7 @@ bool IsVideoTex0(const sceGsTex0 *tex0)
     {
         return false;
     }
-    if (!ReiPan_VideoMatchesTexture(tex0->TBP0, tex0->TW, tex0->TH))
-    {
-        return false;
-    }
-    // The aura and an FMV can share both block 0x2bc0 and its page size.
-    // Only a capture queued this frame takes precedence over the movie.
-    for (const CaptureSlot &slot : g_capture_slots)
-    {
-        if (slot.addr == tex0->TBP0 && slot.logical_w == (int)tex0->TBW * 64 &&
-            slot.valid && slot.written_frame == g_frame_index)
-        {
-            return false;
-        }
-    }
-    return true;
+    return ReiPan_VideoMatchesTexture(tex0->TBP0, tex0->TW, tex0->TH) != 0;
 }
 
 TextureEntry *GetVideoTexture(const sceGsTex0 &tex0)
@@ -6915,7 +6904,7 @@ static bool CreateCaptureSlotTexture(CaptureSlot &slot, Uint32 width,
  * composite early, which is what the effects wanted anyway -- they use it to
  * smear or tint the picture the player is looking at.
  */
-bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height, bool only_missing)
+bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height)
 {
     if (width == 0 || height == 0 ||
         g_scene_format == SDL_GPU_TEXTUREFORMAT_INVALID)
@@ -6928,12 +6917,6 @@ bool EnsureSceneCaptureTexture(Uint32 width, Uint32 height, bool only_missing)
     bool all_ready = true;
     for (CaptureSlot &slot : g_capture_slots)
     {
-        // Mid-frame draws may still reference a slot at its old size.
-        // Resize existing slots only at the start of the next frame.
-        if (only_missing && slot.texture != nullptr)
-        {
-            continue;
-        }
         /* The PS2 copy's own resolution, carried over to the output's scale.
          * A 320x448 page really is half-width here, so stretching it back over
          * the screen softens exactly as it did on the GS. */
@@ -7028,7 +7011,6 @@ void QueueCaptureWrite(CapturePoint point)
     CaptureSlot &dst = g_capture_slots[(size_t)CaptureDestination(point)];
     point.order = ++g_capture_order;
     dst.capture_order = point.order;
-    dst.written_frame = g_frame_index;
     dst.valid = true;
     g_capture_points.push_back(point);
 }
@@ -13144,8 +13126,9 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
      * A repeat present re-records the frame through another camera but takes
      * only present-dependent captures: GS copies and room glow reuse the
      * logical frame, while the viewfinder surround samples the current one.
-     * Draw work frames through each present's camera, too, or a ghost's
-     * aura will be offset from its body on the second present.
+     * Work-frame switches still count there, though -- a work
+     * frame's draws must stay out of the frame on every present -- so the
+     * walk below sees every point and skips the reusable copies on a repeat.
      */
     const size_t point_count = g_capture_points.size();
 
@@ -13154,7 +13137,7 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
      * match -- and resolves that into the slot.  Only needed on a frame that
      * has one. */
     bool work_msaa_ready = true;
-    if (msaa_on)
+    if (msaa_on && !repeat)
     {
         for (const CapturePoint &point : g_capture_points)
         {
@@ -13228,7 +13211,7 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
                     pass = SDL_BeginGPURenderPass(cmd, &target, 1, depth_ptr);
                 }
             }
-            else if (work_msaa_ready &&
+            else if (!repeat && work_msaa_ready &&
                      (size_t)active_work < g_capture_slots.size() &&
                      g_capture_slots[(size_t)active_work].texture != nullptr &&
                      (segment_end > segment_start || work_clear))
@@ -13290,13 +13273,6 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
                 const CapturePoint &point = g_capture_points[next_point];
                 if (point.work_target != kWorkTargetNone)
                 {
-                    // An off-screen ghost can open and close its work frame
-                    // at the same draw index. Run the empty clear pass above
-                    // before consuming the close, or the old aura survives.
-                    if (work_clear && point.work_target != active_work)
-                    {
-                        break;
-                    }
                     active_work = point.work_target;
                     active_work_order = point.order;
                     work_clear = point.work_target >= 0;
@@ -13325,10 +13301,10 @@ void RecordFramePasses(SDL_GPUCommandBuffer *cmd,
             {
                 break;
             }
-            if (segment_end >= g_draws.size() && next_point >= point_count && !work_clear)
+            if (segment_end >= g_draws.size() && next_point >= point_count)
             {
-                /* Finish a pending work-frame clear before switching back to
-                 * the scene for its final resolve. */
+                /* A work frame left open at the end of the queue: go back to
+                 * the frame for its last pass, which still has to resolve. */
                 active_work = kWorkTargetScene;
             }
             segment_start = segment_end;
@@ -15169,7 +15145,7 @@ void ReiPan_RendererCaptureGsBlock(unsigned int dst_addr,
     if (g_capture_slots[(size_t)dst_slot].texture == nullptr &&
         g_capture_alloc_w != 0 && g_capture_alloc_h != 0)
     {
-        EnsureSceneCaptureTexture(g_capture_alloc_w, g_capture_alloc_h, true);
+        EnsureSceneCaptureTexture(g_capture_alloc_w, g_capture_alloc_h);
     }
     /* A source block must already exist -- the LocalCopyLtoB that filled it
      * ran earlier.  Its size is whatever that copy declared, which is what

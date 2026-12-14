@@ -52,6 +52,13 @@ typedef struct ReiPan_OverShoulderSettings
     float fov_deg;          /* vertical field of view, 35..80 */
     float sensitivity;      /* right-stick speed multiplier, 0.25..3 */
     float smoothing;        /* how much the pivot lags the player, 0..0.8 */
+    int   quick_turn;       /* back + a new run press turns the camera 180 degrees */
+    int   l3_run;           /* 0 off, 1 hold, 2 toggle while moving */
+    float turn_speed_deg;   /* player turn limit per disc frame, 1..30, default 9.7 */
+    float rest_pitch_deg;   /* initial and recentered pitch, -40..35, default -8 */
+    float stick_yaw_speed;  /* independent right-stick multipliers, 0.1..3 */
+    float stick_pitch_speed;
+    float target_height;    /* vertical offset above the original look target, -10..10 */
 } ReiPan_OverShoulderSettings;
 
 void ReiPan_OverShoulderDefaults(ReiPan_OverShoulderSettings *out);
@@ -103,6 +110,11 @@ int ReiPan_OverShoulderActive(void);
 /* The player is walking under this camera: the left stick is relative to
  * it, the right stick is the camera's, the tank control is not used. */
 int ReiPan_OverShoulderOwnsMovement(void);
+
+/* Called once per ordinary movement update, including during a turn animation.
+ * Returns the extra L3 run request for the game's own speed control. */
+int ReiPan_OverShoulderMovement(float direction);
+float ReiPan_OverShoulderTurnLimit(void);
 
 /* PlyrMoveDirCtrl(): the heading the left stick is relative to.  `stock_yaw`
  * is the game's own (camera towards the player), `stick_held` whether the

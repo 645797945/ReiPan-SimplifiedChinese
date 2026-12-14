@@ -5,13 +5,19 @@
  *  save_info_disp.h). FF3 0x1340f8..0x134f60, FF3's own code.
  * ======================================================================== */
 #include "outgame/save_info_disp.h"
+#include <initializer_list>
 
 #include "graphics/graph2d/g2d_draw.h"  // SPRT_DAT, DISP_SPRT, CopySprDToSpr, DispSprD
 #include "common/cmn_util.h"            // NumGetDigits
 #include "graphics/graph2d/message.h"   // GetMsgDataAddr, MsgGetLineWidth, PrintMsg_ArrangeOneLine, PrintNumber_N
 #include "graphics/graph2d/tim2.h"      // Tim2GetFirstPicture, MakeTim2SendPacket_3Dpkt
 #include "graphics/motion/anicode.h"
+#include "reipan/io/reipan_input.h"
+#include "reipan/io/reipan_menu_mouse.h"
+#include "reipan/save/reipan_save_pages.h"
+#include "system/pad/pad_ctrl.h"
 #include "system/b2d/B2dCtl.h"
+#include "system/mc/prg/mc_set_data.h"
 
 #define SAVE_INFO_COL   0x2d            // colour label of every text here
 
@@ -29,7 +35,7 @@ static void SaveInfoPrintMsg(int kind, int id, int x, int y, int alpha, int pri)
 // thumbnail VRAM (TBP0 0x2cc4, CBP 0x2bc0, TBW from TW, TCC 1, CLD 1)
 // before the image and clut are sent, then it is drawn at 100/108 width.
 // FF3 0x001340f8.
-void SaveInfoDrawThumb(void *tim2, int x, int y, u_char alpha, int pri)
+void SaveInfoDrawThumb(int slot, void *tim2, int x, int y, u_char alpha, int pri)
 {
     TIM2_PICTUREHEADER *pic;
     SPRT_DAT  dat;
@@ -38,7 +44,11 @@ void SaveInfoDrawThumb(void *tim2, int x, int y, u_char alpha, int pri)
     int       tw;
 
     if (tim2 == nullptr)
+    {
+        // Some locations have no map snapshot. Keep occupied slots visible.
+        SaveInfoPrintPlayTime(GetMemoryCardPlayDataPlayTime(slot), x + 2, y + 18, 12, alpha, pri);
         return;
+    }
 
     // PC: TEX0 is 64 bits, and so must every mask and bit here be.  These were
     // written with UL constants, which are 32 bits on Windows (LLP64): 1UL <<
@@ -88,12 +98,80 @@ void SaveInfoPrintCardSlot(int port, int cx, int y, int w, int alpha, int pri)
 #else
     u_char *str = GetMsgDataAddr(MSG_SAVE, 8);
 #endif
-    int     width = MsgGetLineWidth(str, nullptr);
-    int     x = cx - (width + 0x18) / 2;
+    const int width = MsgGetLineWidth(str, nullptr);
+    const int digits = NumGetDigits(port + 1, 1);
+    // PrintNumber_N advances half-width digits by 14 pixels.
+    const int x = cx - (width + 0x18 + (digits - 1) * 14) / 2;
 
     (void)w;
     PrintMsg_ArrangeOneLine(str, x, y, SAVE_INFO_COL, alpha, pri, 0, 0, 0);
-    PrintNumber_N(port + 1, 1, x + width + 0xc, y, SAVE_INFO_COL, (u_char)alpha, pri, 1, 1);
+    PrintNumber_N(port + 1, digits, x + width + 0xc, y, SAVE_INFO_COL, (u_char)alpha, pri, 1, 1);
+}
+
+// These hit targets belong to the page header, outside the B2D slot list.
+static constexpr int PageHeaderHandle = -1;
+
+void SaveInfoPrintPage(int cx, int y, int alpha, int pri, const s_char *flags)
+{
+#ifdef REIPAN_SLPS_25544_CHS
+    static u_char ordinal[] = {0xf0, 0x17, MSG_CODE_END}; // 第
+    static u_char page[] = {0xf1, 0x8b, MSG_CODE_END}; // 页
+    static u_char previous[] = {0x62, 0x5d, 0xf1, 0x8b, MSG_CODE_END}; // 上一页
+    static u_char next[] = {0x7c, 0x5d, 0xf1, 0x8b, MSG_CODE_END}; // 下一页
+    const int number = ReiPanSave::Page() + 1;
+    const int digits = NumGetDigits(number, 1);
+    const int left = cx - digits * 7;
+    PrintMsg_ArrangeOneLine(ordinal, left - 6, y, SAVE_INFO_COL, alpha, pri, 0, 0, 1);
+    PrintNumber_N(number, digits, left, y, SAVE_INFO_COL, (u_char)alpha, pri, 1, 1);
+    PrintMsg_ArrangeOneLine(page, left + digits * 14 + 6, y, SAVE_INFO_COL, alpha, pri, 0, 0, 0);
+    if (!flags)
+        return;
+
+    constexpr int offset = 64;
+    auto draw = [&](int direction, int button, u_char *label) {
+        if (!ReiPanSave::CanTurnPage(direction, flags))
+            return;
+        const int width = MsgGetLineWidth(label, nullptr);
+        const int textX = direction < 0 ? cx - offset - width : cx + offset;
+        const int keyX = direction < 0 ? textX - 48 : textX + width + 4;
+        PrintMsg_ArrangeOneLine(label, textX, y, SAVE_INFO_COL, alpha, pri, 0, 0, 0);
+        SetFontEnvZ();
+        MsgDrawButtonPrompt(button, keyX, y + 1, 44, 22, alpha);
+        ReiPan_MenuMouseNoteItem(PageHeaderHandle, button, -1, nullptr,
+            direction < 0 ? keyX : textX, y - 3, width + 48, 30, alpha);
+    };
+    draw(-1, REIPAN_MENU_L1, previous);
+    draw(1, REIPAN_MENU_R1, next);
+#else
+    SaveInfoPrintCardSlot(ReiPanSave::Page(), cx, y, 0, alpha, pri);
+#endif
+}
+
+int SaveInfoPageInput(const s_char *flags)
+{
+    ReiPan_MenuMouse mouse;
+    const bool paging = ReiPanSave::CanTurnPage(1, flags);
+    ReiPan_MenuMouseBegin(paging ? 0 : REIPAN_MM_WHEEL_HORIZONTAL, &mouse);
+    if (!paging)
+        return 0;
+
+    // Handle page requests before slot hover can move the cursor or queue OK.
+    int direction = ReiPan_InputPageKey();
+    if (CheckPadTrgPlaySe(0x0004, -1, 0)) // L1, including its keyboard binding
+        direction = -1;
+    else if (CheckPadTrgPlaySe(0x0008, -1, 0)) // R1
+        direction = 1;
+    else if (mouse.wheel)
+        direction = mouse.wheel > 0 ? -1 : 1;
+    else if (mouse.left)
+    {
+        ReiPan_MenuBox box;
+        for (int button : {REIPAN_MENU_L1, REIPAN_MENU_R1})
+            if (ReiPan_MenuMouseItemBox(PageHeaderHandle, button, &box) &&
+                ReiPan_MenuMouseClick(box.x, box.y, box.w, box.h))
+                direction = button == REIPAN_MENU_L1 ? -1 : 1;
+    }
+    return direction && ReiPanSave::CanTurnPage(direction, flags) ? direction : 0;
 }
 
 // hh:mm:ss, step = one character's width (message 0xb is the separator).

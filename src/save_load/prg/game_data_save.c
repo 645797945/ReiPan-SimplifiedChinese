@@ -13,7 +13,7 @@
  *          unformatted: 29);
  *    2/3   load card file 1, the five play data heads;
  *    4/5   load each save's map snapshot and chapter title texture;
- *    6/7   the player picks a slot (a save or the first empty one) and
+ *    6/7   the player picks a slot on the current page and
  *          confirms;
  *    8/9   the slot fades out on the screen;
  *    10/11 load card file 0, the system file, and merge it into the game's;
@@ -29,6 +29,8 @@
  *  added the fade-out and the reload.
  * ======================================================================== */
 #include "save_load/prg/game_data_save.h"
+#include "outgame/save_info_disp.h"
+#include "reipan/save/reipan_save_pages.h"
 
 #include <string.h>
 
@@ -358,6 +360,7 @@ static void GameDataSaveMcCheckInit(void)
 {
     char path_name[64];
 
+    ReiPanSave::ResetPages();
     memset(path_name, 0, 55);
     MemoryCardMakeSearchDirPath(path_name, 0);
     MemoryCardCheckInit(0, 0, path_name);
@@ -473,37 +476,21 @@ static void GameDataSaveMcHeadLoadWait(void)
         {
             broken = 1;
         }
-        else if (MemoryCardCheckNewFileLoad(game_data_save_buff, size) == 0)
+        else
         {
             DevelopMemoryCardLoadData(game_data_save_buff, 0, MGS_FILE_HEAD);
+            ReiPanSave::BeginPages(true, mc_save_wrk.slot_flg);
+            mc_save_wrk.slot = 0;
             for (int i = 0; i < MC_SAVE_SLOTS; i++)
             {
                 if (GetMemoryCardPlayDataFlg(i) == 1)
                 {
-                    if (mc_save_wrk.slot_flg[i] != -1)
-                        mc_save_wrk.slot_flg[i] = 1;
-                }
-                else
-                {
-                    mc_save_wrk.slot_flg[i] = 0;
-                }
-            }
-            mc_save_wrk.msg = MGS_MSG_SELECT;
-            mc_save_wrk.step = MGS_STEP_SELECT;
-            for (int i = 0; i < MC_SAVE_SLOTS; i++)
-            {
-                if (GetMemoryCardPlayDataFlg(i) == 1)
-                {
-                    mc_save_wrk.msg = MGS_MSG_NONE;
-                    mc_save_wrk.step = MGS_STEP_SNAP_LOAD_INIT;
+                    mc_save_wrk.slot = (s_char)i;
                     break;
                 }
             }
-        }
-        else                                // a fresh head file: nothing saved yet
-        {
-            mc_save_wrk.msg = MGS_MSG_SELECT;
-            mc_save_wrk.step = MGS_STEP_SELECT;
+            mc_save_wrk.msg = MGS_MSG_NONE;
+            mc_save_wrk.step = MGS_STEP_SNAP_LOAD_INIT;
         }
     }
     else if (res < 0)
@@ -633,13 +620,12 @@ static void GameDataSaveMcSnapLoadInit(void)
     mc_save_wrk.step = MGS_STEP_SNAP_LOAD_WAIT;
 }
 
-// Once both textures of every saved slot are in, the slot screen opens
-// with the cursor on the first save.
+// Empty pages are ready immediately. Keep the cursor chosen on entry.
 // FF3 0x001d6620.
 static void GameDataSaveMcSnapLoadWait(void)
 {
-    int first = 0;
-
+    mc_save_wrk.msg = MGS_MSG_SELECT;
+    mc_save_wrk.step = MGS_STEP_SELECT;
     for (int i = 0; i < MC_SAVE_SLOTS; i++)
     {
         if (GetMemoryCardPlayDataFlg(i) != 1)
@@ -650,13 +636,6 @@ static void GameDataSaveMcSnapLoadWait(void)
             mc_save_wrk.msg = MGS_MSG_NONE;
             mc_save_wrk.step = MGS_STEP_SNAP_LOAD_WAIT;
             break;
-        }
-        mc_save_wrk.msg = MGS_MSG_SELECT;
-        mc_save_wrk.step = MGS_STEP_SELECT;
-        if (!first)
-        {
-            mc_save_wrk.slot = (s_char)i;
-            first = 1;
         }
     }
     GameDataSaveMcEveryFrameCheck();
@@ -669,35 +648,42 @@ static void GameDataSaveMcSaveFileSel(void)
     GameDataSaveMcEveryFrameCheck();
 }
 
-// The cursor runs over the saves plus one empty slot (at most five),
-// wrapping; OK asks to overwrite a save or to fill the empty slot, cancel
-// leaves without saving.
+static void MoveSaveCursor(int direction, bool wholePage = false)
+{
+    int next = mc_save_wrk.slot + direction;
+    if (wholePage || next < 0 || next >= MC_SAVE_SLOTS)
+    {
+        next = wholePage ? mc_save_wrk.slot : (direction > 0 ? 0 : MC_SAVE_SLOTS - 1);
+        if (ReiPanSave::TurnPage(direction, mc_save_wrk.slot_flg))
+        {
+            mc_save_wrk.msg = MGS_MSG_NONE;
+            mc_save_wrk.step = MGS_STEP_SNAP_LOAD_INIT;
+        }
+    }
+    mc_save_wrk.slot = (s_char)next;
+}
+
+// All five positions are selectable, including gaps in an imported card.
 // FF3 0x001d6760.
 static void GameDataSaveMcSaveFileSelPad(void)
 {
-    int num;
-
     if (SaveScrMsgIsOpen() == 0)
         return;
-    num = 0;
-    for (int i = 0; i < MC_SAVE_SLOTS; i++)
+    mc_save_wrk.slot_num = MC_SAVE_SLOTS;
+    if (const int direction = SaveInfoPageInput(mc_save_wrk.slot_flg))
     {
-        if (GetMemoryCardPlayDataFlg(i) == 1)
-            num++;
+        MoveSaveCursor(direction, true);
+        SndSePlay(MGS_SE_CSR, 100, 0x1000, 0, nullptr, 0);
+        return;
     }
-    num++;
-    if (num > MC_SAVE_SLOTS)
-        num = MC_SAVE_SLOTS;
-    mc_save_wrk.slot_num = (s_char)num;
 
     // PC: the mouse.
     {
         ReiPan_MenuBox box;
 
-        ReiPan_MenuMouseBegin(REIPAN_MM_WHEEL_HORIZONTAL, nullptr);
         if (SaveScrMouseBox(&box.x, &box.y, &box.w, &box.h))
         {
-            const int to = MenuMouseStepList(mc_save_wrk.slot, &box, SaveScrMouseStep(), 0.0f, num, nullptr);
+            const int to = MenuMouseStepList(mc_save_wrk.slot, &box, SaveScrMouseStep(), 0.0f, MC_SAVE_SLOTS, nullptr);
 
             if (to != mc_save_wrk.slot)
             {
@@ -710,17 +696,23 @@ static void GameDataSaveMcSaveFileSelPad(void)
 
     if (CheckPadRptPlaySe(MGS_PAD_LEFT, MGS_SE_CSR, 0) != 0)
     {
-        mc_save_wrk.slot = (s_char)((mc_save_wrk.slot + num - 1) % num);
+        MoveSaveCursor(-1);
     }
     else if (CheckPadRptPlaySe(MGS_PAD_RIGHT, MGS_SE_CSR, 0) != 0)
     {
-        mc_save_wrk.slot = (s_char)((mc_save_wrk.slot + 1) % num);
+        MoveSaveCursor(1);
     }
     else if (CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_OK], MGS_SE_OK, 0) != 0)
     {
+        if (mc_save_wrk.slot_flg[mc_save_wrk.slot] < 0)
+        {
+            mc_save_wrk.msg = MGS_MSG_BROKEN;
+            mc_save_wrk.step = MGS_STEP_ERROR_INIT;
+            return;
+        }
         mc_save_wrk.yesno = 1;
         mc_save_wrk.msg = MGS_MSG_OVERWRITE;
-        if (GetMemoryCardPlayDataFlg(mc_save_wrk.slot) == 0)
+        if (mc_save_wrk.slot_flg[mc_save_wrk.slot] == 0)
             mc_save_wrk.msg = MGS_MSG_SAVE_ASK;
         mc_save_wrk.step = MGS_STEP_ASK;
     }
@@ -879,7 +871,8 @@ static void GameDataSaveMcSaveInit(void)
     EventEnd();
     SetMemoryCardSaveDataToBuff(game_data_save_buff, 0, label);
     EventAfterSave();
-    MemoryCardFileSaveInit(0, 0, path_name, game_data_save_buff, size);
+    if (ReiPanSave::Page() == 0 || label == MGS_FILE_SYSTEM)
+        MemoryCardFileSaveInit(0, 0, path_name, game_data_save_buff, size);
     mc_save_wrk.msg = MGS_MSG_SAVING;
     mc_save_wrk.save_cnt++;
     mc_save_wrk.step = MGS_STEP_SAVE_WAIT;
@@ -890,7 +883,17 @@ static void GameDataSaveMcSaveInit(void)
 // FF3 0x001d6d08.
 static void GameDataSaveMcSaveWait(void)
 {
-    int res = MemoryCardFileSaveMain();
+    int res;
+    if (ReiPanSave::Page() != 0 && mc_save_wrk.save_cnt == 2)
+    {
+        // The summary and game data commit together. Never write the card's
+        // five-entry summary when saving an extended slot.
+        const int size = GetMemoryCardDataSize(0, mc_save_wrk.slot + MGS_FILE_GAME);
+        res = ReiPanSave::WriteSlot(mc_save_wrk.slot, game_data_save_buff, size) ? 1 : -1;
+        mc_save_wrk.save_cnt = MGS_SAVE_FILES;
+    }
+    else
+        res = MemoryCardFileSaveMain();
 
     if (res == 1)
     {

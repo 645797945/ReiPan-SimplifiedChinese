@@ -21,6 +21,7 @@ void ReiPanMpegVideoReset(void);
 
 /* Elementary-stream bytes, as sceMpegDemuxPss() separates them out. */
 void ReiPanMpegVideoFeed(const u_char *data, u_int len);
+void ReiPanMpegVideoEndInput(void);
 
 /* The stream's own rate, from the sequence header's frame_rate_code.  Only the
  * first call counts; it is what paces the decode. */
@@ -39,7 +40,7 @@ int  ReiPanMpegVideoStarved(void);
 /* Decode one picture into `rgb32` as 16x16 RGBA32 macroblocks in Y-first
  * order, `qwc` of them at most.  Returns 1 if a picture was produced -- 0
  * means "not yet", either because none is due or because the stream has not
- * delivered enough, and is not an error. */
+ * delivered enough. A negative result reports decoder initialization failure. */
 int  ReiPanMpegVideoGetPicture(sceMpeg *mp, sceIpuRGB32 *rgb32, int qwc);
 
 #ifdef __cplusplus

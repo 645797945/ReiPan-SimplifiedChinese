@@ -1537,18 +1537,22 @@ void PlyrMoveDirCtrl(void)
         t = 0.0f;
     ingame_wrk.plyr_wrk->_20c = t;
 
-    if ((ingame_wrk.plyr_wrk->flags2 & 0x3f800) != 0)
+    // A backward input can start the game's turn animation before the run
+    // press arrives. Keep sampling the stick through that animation in OTS.
+    const bool turning = (plyr->flags2 & 0x3f800) != 0;
+    if (plyr->mode != PLYR_MODE_11 && (!turning || ReiPan_OverShoulderOwnsMovement()))
+        ang = PlyrGetStickAngle();
+    const int stick_run = ReiPan_OverShoulderMovement(ang);
+    if (turning)
     {
         PlyrTurnCtrl(plyr);
         if ((ingame_wrk.plyr_wrk->flags2 & 0x3f800) != 0)
             return;
-        PlyrMoveSpeedCtrl(0.0f);
+        PlyrMoveSpeedCtrl(0.0f, stick_run);
         return;
     }
 
-    if (ingame_wrk.plyr_wrk->mode != PLYR_MODE_11)
-        ang = PlyrGetStickAngle();
-    PlyrMoveSpeedCtrl(ang);
+    PlyrMoveSpeedCtrl(ang, stick_run);
 
     // PC: under the over-the-shoulder camera the stick is relative to its
     // heading, not to the line from the camera to the player (which the
@@ -2136,10 +2140,10 @@ void PlyrMoveUpdate(void)
 // on a walk step's; with neither, a run / walk that the model's anime still
 // carries (GameAnimeModel::GetAnimeFlag) holds. A map object with a quick turn walks.
 // Returns 1 when the run button chose; the model's step goes to a static
-// nothing reads. angle (the callers' stick angle) is not used.
+// nothing reads. The optional shoulder-camera run input follows the same locks.
 // FF3 0x002422c8
 
-int PlyrMoveSpeedCtrl(float angle)
+int PlyrMoveSpeedCtrl(float angle, int stick_run)
 {
     PLYR_WRK *plyr;
     int       step;
@@ -2176,7 +2180,7 @@ int PlyrMoveSpeedCtrl(float angle)
         return 0;
     }
 
-    if (CheckPadNowPlaySe(pad_key[PAD_KEY_02], -1, 0) && IsLockTblOn(5) == 0
+    if ((CheckPadNowPlaySe(pad_key[PAD_KEY_02], -1, 0) || stick_run) && IsLockTblOn(5) == 0
         && (ingame_wrk.plyr_wrk->flags2 & 0x3c00000) == 0)
     {
         movement_input = 1;
@@ -2353,7 +2357,8 @@ void PlyrTurnStart(float dir, PLYR_WRK *plyr)
     if (((ingame_wrk.plyr_wrk->flags2 & 0x8000) != 0 && 0.0f < ingame_wrk.plyr_wrk->_20c)
         || (no = PlyrAnimeEventNo()) < 0)
     {
-        lim = GetFrameTimeScale() * (((ingame_wrk.plyr_wrk->flags2 & 0x2c00000) == 0) ? 0.16929692f : 0.104719751f);
+        lim = GetFrameTimeScale() * ((cur->flags2 & 0x2c00000) == 0
+                                        ? ReiPan_OverShoulderTurnLimit() : 0.104719751f);
         sgn = (0.0f < d) ? 1.0f : -1.0f;
         ingame_wrk.plyr_wrk->flags2 &= ~(u_long)0x3f800;
         cur->turn[1] = (lim < fabsf(d)) ? lim * sgn : d;
