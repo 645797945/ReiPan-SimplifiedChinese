@@ -29,7 +29,6 @@
 
 #include "reipan_file.h"
 #include "reipan_iso9660.h"
-#include "reipan_slps_data.h"
 #include "../reipan_config.h"
 #include "system/eeiop/cddat.h"     // CDDAT_HEADER, CD_FILE_DAT_NUM
 
@@ -38,7 +37,6 @@
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
 
-#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -79,11 +77,9 @@ bool FileExists(const std::string &path)
 bool DirExists(const std::string &path)
 {
     std::error_code ec;
-    return std::filesystem::is_directory(path, ec);
+    return std::filesystem::is_directory(std::filesystem::u8path(path), ec);
 }
 
-/* Through SDL, because this is asked of paths the player chose, and it reads
- * them as UTF-8 where a narrow std::filesystem path would not. */
 bool IsFile(const std::string &path)
 {
     SDL_PathInfo info;
@@ -274,8 +270,8 @@ void MigrateLegacyUserData(const std::string &user_dir)
         return;
     }
 
-    const std::filesystem::path legacy(base);
-    const std::filesystem::path target(user_dir);
+    const std::filesystem::path legacy = std::filesystem::u8path(base);
+    const std::filesystem::path target = std::filesystem::u8path(user_dir);
     std::error_code ec;
 
     if (std::filesystem::equivalent(legacy, target, ec))
@@ -338,15 +334,11 @@ std::string ComputeUserDir()
 {
     std::string dir;
 
-    /* A scripted run keeps its saves and settings apart from the player's. */
-    const char *override_dir = std::getenv("REIPAN_USER_DIR");
+    /* A scripted run keeps its saves and settings apart from the player's.
+     * Through SDL, which returns it as UTF-8 like every other path here. */
+    const char *override_dir = SDL_getenv("REIPAN_USER_DIR");
     const bool  overridden = override_dir != nullptr && override_dir[0] != '\0';
-#ifdef REIPAN_SLPS_25544_CHS
-    const char *profile = "ReiPan-CHS";
-#else
-    const char *profile = "ReiPan";
-#endif
-    char *pref = overridden ? nullptr : SDL_GetPrefPath("Mikompilation", profile);
+    char *pref = overridden ? nullptr : SDL_GetPrefPath("Mikompilation", "ReiPan");
     if (overridden)
     {
         dir = WithTrailingSlash(override_dir);
@@ -371,7 +363,7 @@ std::string ComputeUserDir()
     }
 
     std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
+    std::filesystem::create_directories(std::filesystem::u8path(dir), ec);
 
     MigrateLegacyUserData(dir);
 
@@ -410,24 +402,19 @@ std::string ExistingIsoSpelling(const std::string &path)
  * with what it describes beside it -- the disc's IMG_BD.BIN or either spelling of
  * an extracted tree.  Each file with or without its ";1".
  */
-int FindGameBeside(const std::string &archive, const std::string &folder, bool mount = false);
+int FindGameBeside(const std::string &archive, const std::string &folder);
 
 bool LooksLikeDataRoot(const std::string &dir)
 {
     const std::string root = WithTrailingSlash(dir);
 
-#ifdef REIPAN_SLPS_25544_CHS
-    const std::string archive = ExistingIsoSpelling(root + "IMG_BD.BIN");
-    return !archive.empty() && FindGameBeside(archive, root) == REIPAN_GAMEFILE_OK;
-#else
     if (ExistingIsoSpelling(root + "ZERO3.FHD").empty())
     {
         return false;
     }
-    return !ExistingIsoSpelling(root + "IMG_BD.BIN").empty() ||
-           DirExists(root + "bin/data") ||
-           DirExists(root + "bin2/data");
-#endif
+    const std::string archive = ExistingIsoSpelling(root + "IMG_BD.BIN");
+    return (!archive.empty() && FindGameBeside(archive, root) == REIPAN_GAMEFILE_OK) ||
+           DirExists(root + "bin/data") || DirExists(root + "bin2/data");
 }
 
 /*
@@ -444,7 +431,6 @@ constexpr const char *kDiscPrefix = "disc:/";
 bool g_playing_from_disc = false;
 std::vector<std::string> g_disc_files;
 
-#ifndef REIPAN_SLPS_25544_CHS
 /* The largest ZERO3.FHD worth reading: the EU disc's is under 300 KB. */
 constexpr uint64_t kFileTableMax = 16u << 20;
 
@@ -457,10 +443,10 @@ uint32_t TableWord(const std::vector<unsigned char> &table, uint64_t offset)
 
 /*
  * Is `table` a ZERO3.FHD this port can play, of an archive `archive_size` bytes
- * long?  Game code names files by the numbers in cd_file_dat.h, which were taken
- * from the European disc, so a table with any other count is another release
- * whose numbers mean other files.  An entry reaching past the archive means the
- * archive is not all there.  (A label has no file: size -1, and sector -1.)
+ * long? The European layout uses CD_FILE_DAT directly. The Japanese layout
+ * uses the known retail FHD and resolves logical IDs through the disc index.
+ * An entry reaching past the archive means the archive is cut short.
+ * Labels and absent files have size -1.
  */
 int CheckFileTable(const std::vector<unsigned char> &table, uint64_t archive_size)
 {
@@ -471,10 +457,15 @@ int CheckFileTable(const std::vector<unsigned char> &table, uint64_t archive_siz
     }
     std::memcpy(&header, table.data(), sizeof(header));
 
-    const uint64_t count = (uint64_t)CD_FILE_DAT_NUM;
+    if (header.magic != CDDAT_FHD_MAGIC ||
+        (header.file_num != CD_FILE_DAT_NUM && !CdDatIsJapaneseTable(table.data(), table.size())))
+    {
+        return REIPAN_GAMEFILE_OTHER_RELEASE;
+    }
+
+    const uint64_t count = (uint64_t)header.file_num;
     const uint64_t tables = count * sizeof(uint32_t);
-    if (header.magic != CDDAT_FHD_MAGIC || header.file_num != CD_FILE_DAT_NUM ||
-        (uint64_t)header.size_tbl + tables > table.size() ||
+    if ((uint64_t)header.size_tbl + tables > table.size() ||
         (uint64_t)header.cmp_tbl + tables > table.size() ||
         (uint64_t)header.lba_tbl + tables > table.size())
     {
@@ -496,12 +487,10 @@ int CheckFileTable(const std::vector<unsigned char> &table, uint64_t archive_siz
     }
     return REIPAN_GAMEFILE_OK;
 }
-#endif
 
 /* The game on the disc image at `path`: an image that passes this can be played
  * from.  `files` gets what is in the disc's root, if it is wanted. */
-int FindGameInImage(const std::string &path, std::vector<ReiPanIso9660::Entry> *files,
-                    [[maybe_unused]] bool mount = false)
+int FindGameInImage(const std::string &path, std::vector<ReiPanIso9660::Entry> *files)
 {
     ReiPanIso9660::Image image;
     switch (image.Open(path))
@@ -528,51 +517,6 @@ int FindGameInImage(const std::string &path, std::vector<ReiPanIso9660::Entry> *
             return REIPAN_GAMEFILE_CUT_SHORT;
         }
     }
-#ifdef REIPAN_SLPS_25544_CHS
-    ReiPanIso9660::Entry boot;
-    if (!image.Find("SLPS_255.44", boot) || boot.directory)
-        return REIPAN_GAMEFILE_OTHER_RELEASE;
-    if (boot.offset > image.Size() || boot.size > image.Size() - boot.offset)
-        return REIPAN_GAMEFILE_CUT_SHORT;
-
-    ReiPanIso9660::Entry root;
-    image.Find("", root);
-    auto entries = image.List(root);
-    // Some patches append sectors without changing the ISO directory size.
-    // The next root extent (or the physical end) limits the available sectors.
-    uint64_t end = image.Size();
-    for (const auto &entry : entries)
-        if (entry.offset > archive.offset)
-            end = std::min(end, entry.offset);
-    if (archive.size > end - archive.offset)
-        return REIPAN_GAMEFILE_CUT_SHORT;
-    uint64_t used = 0;
-    if (!ReiPanSlpsData::Load({path.c_str(), table.offset, table.size},
-                             {path.c_str(), archive.offset, end - archive.offset},
-                             {path.c_str(), boot.offset, boot.size}, mount, &used))
-        return REIPAN_GAMEFILE_OTHER_RELEASE;
-    if (mount)
-    {
-        constexpr uint64_t sector = 2048;
-        const uint64_t archive_size = std::max(archive.size, (used + sector - 1) / sector * sector);
-        ReiPan_FileMapRegion("disc:/IMG_BD.BIN", path.c_str(), archive.offset,
-                             std::min(archive_size, end - archive.offset));
-        for (const auto &entry : entries)
-        {
-            if (entry.directory || entry.offset > image.Size() ||
-                entry.size > image.Size() - entry.offset)
-                continue;
-            if (SDL_strcasecmp(entry.name.c_str(), "IMG_BD.BIN") != 0)
-                ReiPan_FileMapRegion((kDiscPrefix + entry.name).c_str(),
-                                     path.c_str(), entry.offset, entry.size);
-            g_disc_files.push_back(entry.name);
-        }
-        g_playing_from_disc = true;
-        SDL_Log("ReiPan paths: mounted SLPS_255.44 image %s", path.c_str());
-    }
-    if (files != nullptr)
-        *files = std::move(entries);
-#else
     if (table.size > kFileTableMax)
     {
         return REIPAN_GAMEFILE_OTHER_RELEASE;
@@ -595,14 +539,12 @@ int FindGameInImage(const std::string &path, std::vector<ReiPanIso9660::Entry> *
         image.Find("", root);
         *files = image.List(root);
     }
-#endif
     return REIPAN_GAMEFILE_OK;
 }
 
 /* The same for the copy of the disc's files in `folder`, holding the IMG_BD.BIN
  * at `archive`. */
-int FindGameBeside(const std::string &archive, const std::string &folder,
-                   [[maybe_unused]] bool mount)
+int FindGameBeside(const std::string &archive, const std::string &folder)
 {
     const std::string fhd = ExistingIsoSpelling(folder + "ZERO3.FHD");
     if (fhd.empty())
@@ -616,18 +558,6 @@ int FindGameBeside(const std::string &archive, const std::string &folder,
     {
         return REIPAN_GAMEFILE_UNREADABLE;
     }
-#ifdef REIPAN_SLPS_25544_CHS
-    const std::string boot = ExistingIsoSpelling(folder + "SLPS_255.44");
-    if (boot.empty())
-        return REIPAN_GAMEFILE_OTHER_RELEASE;
-    const int64_t boot_size = ReiPan_FileSize(boot.c_str());
-    if (boot_size < 0)
-        return REIPAN_GAMEFILE_UNREADABLE;
-    return ReiPanSlpsData::Load({fhd.c_str(), 0, uint64_t(table_size)},
-                              {archive.c_str(), 0, uint64_t(archive_size)},
-                              {boot.c_str(), 0, uint64_t(boot_size)}, mount)
-        ? REIPAN_GAMEFILE_OK : REIPAN_GAMEFILE_OTHER_RELEASE;
-#else
     if ((uint64_t)table_size > kFileTableMax)
     {
         return REIPAN_GAMEFILE_OTHER_RELEASE;
@@ -639,7 +569,6 @@ int FindGameBeside(const std::string &archive, const std::string &folder,
         return REIPAN_GAMEFILE_UNREADABLE;
     }
     return CheckFileTable(bytes, (uint64_t)archive_size);
-#endif
 }
 
 /* A file is a disc image or nothing here: IMG_BD.BIN itself is named by the
@@ -683,56 +612,8 @@ std::string DiscoverDataDir()
  * static-initialization guard that produces the root itself. */
 const char *g_data_source = "not found";
 
-#ifdef REIPAN_SLPS_25544_CHS
-bool g_slps_ready = false;
-
-bool MountSlpsRoot(const std::string &dir)
-{
-    const std::string archive = ExistingIsoSpelling(dir + "IMG_BD.BIN");
-    if (!archive.empty() && FindGameBeside(archive, dir, true) == REIPAN_GAMEFILE_OK)
-        return true;
-
-    std::vector<std::string> images;
-    SDL_EnumerateDirectory(dir.c_str(), [](void *userdata, const char *, const char *name) {
-        const size_t length = std::strlen(name);
-        if (length > 4 && SDL_strcasecmp(name + length - 4, ".iso") == 0)
-            static_cast<std::vector<std::string> *>(userdata)->emplace_back(name);
-        return SDL_ENUM_CONTINUE;
-    }, &images);
-    std::sort(images.begin(), images.end());
-    for (const std::string &image : images)
-    {
-        if (FindGameInImage(dir + image, nullptr, true) == REIPAN_GAMEFILE_OK)
-            return true;
-    }
-    return false;
-}
-#endif
-
 std::string ComputeDataDir()
 {
-#ifdef REIPAN_SLPS_25544_CHS
-    const char *base = SDL_GetBasePath();
-    const char *override_dir = std::getenv("REIPAN_DATA_DIR");
-    const bool overridden = override_dir != nullptr && override_dir[0] != '\0';
-    if (overridden && IsFile(override_dir))
-    {
-        const std::string path = ForwardSlashes(override_dir);
-        g_data_source = "REIPAN_DATA_DIR";
-        g_slps_ready = FindGameInImage(path, nullptr, true) == REIPAN_GAMEFILE_OK;
-        SDL_Log("ReiPan paths: SLPS_255.44 image %s: %s", path.c_str(),
-                g_slps_ready ? "compatible" : "incompatible or incomplete");
-        return WithTrailingSlash(ParentOf(path));
-    }
-    const std::string dir = overridden ? WithTrailingSlash(override_dir) :
-        WithTrailingSlash(WithTrailingSlash(base != nullptr ? base : ".") + "binary");
-    g_data_source = overridden ? "REIPAN_DATA_DIR" : "binary beside the executable";
-    g_slps_ready = MountSlpsRoot(dir);
-    SDL_Log("ReiPan paths: data   = %s  (%s)", dir.c_str(), g_data_source);
-    if (!g_slps_ready)
-        SDL_Log("ReiPan paths: no complete SLPS_255.44 Chinese game data in %s", dir.c_str());
-    return dir;
-#else
     std::string dir;
 
     /* [paths] data_folder is one of the three sources below, so the file has to
@@ -748,7 +629,7 @@ std::string ComputeDataDir()
      * Deliberately NOT written back for the same reason: an override is a
      * one-off by intent, and persisting it would silently make it permanent.
      */
-    const char *env = std::getenv("REIPAN_DATA_DIR");
+    const char *env = SDL_getenv("REIPAN_DATA_DIR");
     if (env != nullptr && env[0] != '\0')
     {
         dir = WithTrailingSlash(env);
@@ -864,7 +745,6 @@ std::string ComputeDataDir()
             "image.", UserDir().c_str());
     SDL_Log("ReiPan paths: data   = %s  (fallback)", dir.c_str());
     return dir;
-#endif
 }
 
 const std::string &DataDir()
@@ -971,13 +851,9 @@ int ReiPan_PathLooksLikeDataDir(const char *dir)
 
 int ReiPan_PathHasGameFiles(void)
 {
-#ifdef REIPAN_SLPS_25544_CHS
-    DataDir();
-    return g_slps_ready ? 1 : 0;
-#else
     ReiPan_ConfigLoad();
 
-    const char *env = std::getenv("REIPAN_DATA_DIR");
+    const char *env = SDL_getenv("REIPAN_DATA_DIR");
     if (env != nullptr && env[0] != '\0')
     {
         return 1;
@@ -989,7 +865,6 @@ int ReiPan_PathHasGameFiles(void)
         return 1;
     }
     return DiscoverDataDir().empty() ? 0 : 1;
-#endif
 }
 
 int ReiPan_PathUseGameFile(const char *path)
@@ -1057,10 +932,6 @@ int ReiPan_PathResolveData(const char *ps2_name, char *out, size_t out_size)
     }
 
     const std::string root = DataDir();
-#ifdef REIPAN_SLPS_25544_CHS
-    if (const char *overlay = ReiPanSlpsData::Resolve(relative))
-        return Emit(overlay, out, out_size);
-#endif
 
     /* Everything on a disc is a file in its root or inside the archive, by
      * sector: there is no tree to look through, and a bin/ that happens to sit
@@ -1081,16 +952,6 @@ int ReiPan_PathResolveData(const char *ps2_name, char *out, size_t out_size)
         return 0;
     }
 
-#ifdef REIPAN_SLPS_25544_CHS
-    // The extracted disc root contains only top-level files. Archive members
-    // must use the sectors from the mounted catalog, even if a loose file exists.
-    if (g_slps_ready && relative.find('/') == std::string::npos)
-    {
-        const std::string found = ExistingIsoSpelling(root + relative);
-        if (!found.empty())
-            return Emit(found, out, out_size);
-    }
-#else
     /*
      * Three spellings of the same file, all against the one root.  The ROM's
      * table is written relative to the ELF's directory, so every game path
@@ -1126,7 +987,6 @@ int ReiPan_PathResolveData(const char *ps2_name, char *out, size_t out_size)
             return Emit(found, out, out_size);
         }
     }
-#endif
 
     if (out != nullptr && out_size != 0)
     {
@@ -1198,7 +1058,7 @@ int ReiPan_PathPrepareUser(const char *relative, char *out, size_t out_size)
         const std::string parent = full.substr(0, slash);
         std::error_code   ec;
 
-        std::filesystem::create_directories(parent, ec);
+        std::filesystem::create_directories(std::filesystem::u8path(parent), ec);
         if (ec)
         {
             SDL_Log("ReiPan paths: could not create %s: %s", parent.c_str(),

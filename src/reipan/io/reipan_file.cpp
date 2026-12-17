@@ -4,7 +4,6 @@
 
 #include <SDL3/SDL_iostream.h>
 
-#include <cstring>
 #include <string>
 #include <vector>
 
@@ -18,7 +17,6 @@ struct Region
     std::string host_path;
     uint64_t    offset = 0;
     uint64_t    size = 0;
-    const void *bytes = nullptr;
 };
 std::vector<Region> g_regions;
 
@@ -33,14 +31,6 @@ const Region *FindRegion(const char *path)
     }
     return nullptr;
 }
-
-void SetRegion(Region value)
-{
-    if (Region *region = const_cast<Region *>(FindRegion(value.name.c_str())))
-        *region = std::move(value);
-    else
-        g_regions.push_back(std::move(value));
-}
 }
 
 extern "C" {
@@ -48,12 +38,16 @@ extern "C" {
 void ReiPan_FileMapRegion(const char *name, const char *host_path, uint64_t offset,
                           uint64_t size)
 {
-    SetRegion({name, host_path, offset, size, nullptr});
-}
-
-void ReiPan_FileMapMemory(const char *name, const void *bytes, size_t size)
-{
-    SetRegion({name, {}, 0, size, bytes});
+    Region *region = const_cast<Region *>(FindRegion(name));
+    if (region == nullptr)
+    {
+        g_regions.emplace_back();
+        region = &g_regions.back();
+    }
+    region->name = name;
+    region->host_path = host_path;
+    region->offset = offset;
+    region->size = size;
 }
 
 int ReiPan_FileReadAt(const char *host_path, uint64_t offset, void *buf, size_t size)
@@ -75,14 +69,6 @@ int ReiPan_FileReadAt(const char *host_path, uint64_t offset, void *buf, size_t 
     {
         const uint64_t left = offset < region->size ? region->size - offset : 0;
         readable = (uint64_t)size < left ? size : (size_t)left;
-        if (region->bytes != nullptr)
-        {
-            if (readable != size)
-                return 0;
-            if (size != 0)
-                std::memcpy(buf, static_cast<const unsigned char *>(region->bytes) + offset, size);
-            return 1;
-        }
         host_path = region->host_path.c_str();
         offset += region->offset;
     }
@@ -172,13 +158,9 @@ ReiPan_File *ReiPan_FileOpen(const char *host_path, const char *mode)
     }
 
     const Region *region = FindRegion(host_path);
-    SDL_IOStream *io = nullptr;
-    if (region == nullptr)
-        io = SDL_IOFromFile(host_path, mode);
-    else if (region->bytes != nullptr)
-        io = SDL_IOFromConstMem(region->bytes, (size_t)region->size);
-    else
-        io = SDL_IOFromFile(region->host_path.c_str(), "rb");
+    SDL_IOStream *io = region != nullptr
+                           ? SDL_IOFromFile(region->host_path.c_str(), "rb")
+                           : SDL_IOFromFile(host_path, mode);
     if (io == 0)
     {
         return 0;
@@ -283,17 +265,29 @@ int64_t ReiPan_FileStreamSize(ReiPan_File *f)
     return f->is_region ? f->region_size : (int64_t)SDL_GetIOSize(f->io);
 }
 
-void ReiPan_FileCloseHandle(ReiPan_File *f)
+int ReiPan_FileFlush(ReiPan_File *f)
 {
+    if (f == 0 || f->io == 0)
+    {
+        return -1;
+    }
+    return SDL_FlushIO(f->io) ? 0 : -1;
+}
+
+int ReiPan_FileCloseHandle(ReiPan_File *f)
+{
+    int result = 0;
+
     if (f == 0)
     {
-        return;
+        return 0;
     }
-    if (f->io != 0)
+    if (f->io != 0 && !SDL_CloseIO(f->io))
     {
-        SDL_CloseIO(f->io);
+        result = -1;
     }
     free(f);
+    return result;
 }
 
 }
