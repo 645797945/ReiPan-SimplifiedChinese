@@ -41,6 +41,9 @@ int64_t ReiPan_FileSize(const char *host_path);
 void ReiPan_FileMapRegion(const char *name, const char *host_path, uint64_t offset,
                           uint64_t size);
 
+// Read-only bytes with process lifetime. Register before the first read.
+void ReiPan_FileMapMemory(const char *name, const void *bytes, size_t size);
+
 // ---- handle-based stream API (backs fileio.cpp + libcdvd streaming) --------
 
 typedef struct ReiPan_File ReiPan_File;
