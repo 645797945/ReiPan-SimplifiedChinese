@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReiPan-SimplifiedChinese VERSION 1.1.0 LANGUAGES CXX)
+project(ReiPan-SimplifiedChinese VERSION 1.1.1 LANGUAGES CXX)
 
-set(REIPAN_RELEASE_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+set(REIPAN_RELEASE_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}")
 set(REIPAN_PROJECT_AUTHOR "kasumi-ko (霞詩@bilibili)")
 set(REIPAN_PROJECT_URL "https://github.com/kasumi-ko/reipan-simplifiedchinese")
 configure_file(cmake/reipan_version.h.in generated/reipan_version.h @ONLY)
