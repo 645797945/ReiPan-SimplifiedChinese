@@ -181,9 +181,12 @@ bool InspectFiles(const SaveFiles &files, bool native_allowed, Folder &folder, s
                 slot.description = "Empty"; continue;
             }
             Bytes native;
-            if (slot.issue.empty() && !ImportRegion(d, result.region, native, slot.issue, slot.hz))
+            if (slot.issue.empty() && !ImportRegion(d, result.region, native, slot.issue, slot.hz,
+                                                    RuntimeRegion()))
             {
-                if (result.region == SaveRegion::EU && ImportRegion(d, result.region, native, slot.issue, 30)) slot.hz = 30;
+                if (result.region == SaveRegion::EU &&
+                    ImportRegion(d, result.region, native, slot.issue, 30, RuntimeRegion()))
+                    slot.hz = 30;
             }
             if (slot.issue.empty())
             {
@@ -194,7 +197,7 @@ bool InspectFiles(const SaveFiles &files, bool native_allowed, Folder &folder, s
                 const char *players[] = {"Rei", "Miku", "Kei"};
                 slot.player = players[g[0]]; slot.chapter = g[1];
             }
-            slot.notice = RegionNotice(result.region, SaveRegion::EU);
+            slot.notice = RegionNotice(native_allowed ? RuntimeRegion() : result.region, RuntimeRegion());
             slot.description = slot.issue.empty() ? slot.player + " | chapter " + std::to_string(slot.chapter) + " | room " + std::to_string(slot.area) : "Unavailable save";
         }
         folder = std::move(result); error.clear(); return true;
@@ -314,7 +317,7 @@ bool BuildBatch(const Folder &source, const Folder *destination,
             if (!info.issue.empty()) throw std::runtime_error(info.issue);
             Bytes payload;
             if (!ImportRegion(checked_source.files.at(Name(slot.source)), checked_source.region, payload, error,
-                              options.source_hz ? options.source_hz : info.hz)) return false;
+                              options.source_hz ? options.source_hz : info.hz, RuntimeRegion())) return false;
             if (export_ps2 && !ExportRegion(payload, region, payload, error, options.target_hz)) return false;
             next.files[Name(slot.destination)] = std::move(payload);
             std::memcpy(next.files[RegionFolder(region)].data() + slot.destination * 36,

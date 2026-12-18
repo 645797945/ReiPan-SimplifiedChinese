@@ -68,6 +68,54 @@ int TargetEvent(int event, SaveRegion region)
     if (region != SaveRegion::JP || event < 87) return event;
     return event == 87 ? -1 : event - 1;
 }
+constexpr uint32_t HostNpcBase = 0x12f7000u;
+constexpr uint32_t RegionalNpcBase(SaveRegion region)
+{
+    return region == SaveRegion::JP ? 0x12d7000u : HostNpcBase;
+}
+constexpr uint32_t HostPlayerBase = 0x32f4a0u;
+void SetPlayerBase(Blocks &blocks, uint32_t base)
+{
+    const auto player = blocks[27][0];
+    if (player >= 3) throw std::runtime_error("Invalid saved player.");
+    Put(blocks[27].data() + 0x2c, base + player * 0x350u);
+}
+void RebaseNpc(Blocks &blocks, uint32_t source_base, uint32_t target_base)
+{
+    if (source_base == target_base) return;
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        auto *p = blocks[54].data() + 16 + i * 336;
+        if (!Get(p + 4)) continue;
+        if (Get(p) != source_base) throw std::runtime_error("Invalid saved NPC script base.");
+        Put(p, target_base);
+        for (unsigned at : {8u, 16u})
+            if (Get(p + at))
+            {
+                const auto value = Get(p + at);
+                if (value < source_base) throw std::runtime_error("Invalid saved NPC script address.");
+                Put(p + at, target_base + value - source_base);
+            }
+    }
+}
+void MoveBonusToHost(Blocks &blocks)
+{
+    auto &bonus = blocks[20];
+    if (bonus.size() < 27 * 4) throw std::runtime_error("Invalid bonus-shop layout.");
+    const auto value = Get(bonus.data() + 26 * 4);
+    if (value > 2) throw std::runtime_error("Invalid bonus-shop unlock state.");
+    auto *finder = blocks[19].data() + 0x0c;
+    Put(finder, (Get(finder) & ~0x300u) | (value << 8));
+}
+void MoveBonusToRegional(Blocks &blocks, SaveRegion region)
+{
+    if (region == SaveRegion::EU) return;
+    auto *finder = blocks[19].data() + 0x0c;
+    const auto value = (Get(finder) >> 8) & 3;
+    auto &bonus = blocks[20];
+    bonus.insert(bonus.begin() + 26 * 4, 4, 0);
+    Put(bonus.data() + 26 * 4, value);
+}
 uint32_t File(uint32_t id, SaveRegion source, SaveRegion target)
 {
     if (id == 0xffffffffu || source == target) return id;
@@ -281,8 +329,8 @@ void Adapt(Blocks &blocks, SaveRegion source, SaveRegion target)
     }
     if (source == SaveRegion::JP || target == SaveRegion::JP)
     {
-        const uint32_t source_base = source == SaveRegion::JP ? 0x12d7000u : 0x12f7000u;
-        const uint32_t target_base = target == SaveRegion::JP ? 0x12d7000u : 0x12f7000u;
+        const uint32_t source_base = RegionalNpcBase(source);
+        const uint32_t target_base = RegionalNpcBase(target);
         for (unsigned i = 0; i < 2; ++i)
         {
             auto *p = blocks[54].data() + 16 + i * 336;
@@ -301,11 +349,19 @@ void Adapt(Blocks &blocks, SaveRegion source, SaveRegion target)
             if (jump > 0) PutShort(p + 0x1c, int(NpcCursor(uint16_t(jump), source, target, true)));
         }
     }
-    if ((source == SaveRegion::EU) != (target == SaveRegion::EU))
+    if (source == SaveRegion::EU && target != SaveRegion::EU)
     {
         auto &bonus = blocks[20];
-        if (target == SaveRegion::EU) bonus.erase(bonus.begin() + 26 * 4, bonus.begin() + 27 * 4);
-        else bonus.insert(bonus.begin() + 26 * 4, 4, 0);
+        const auto *finder = blocks[19].data() + 0x0c;
+        const auto value = (Get(finder) >> 8) & 3;
+        bonus.insert(bonus.begin() + 26 * 4, 4, 0);
+        Put(bonus.data() + 26 * 4, value);
+    }
+    else if (source != SaveRegion::EU && target == SaveRegion::EU)
+    {
+        auto &bonus = blocks[20];
+        MoveBonusToHost(blocks);
+        bonus.erase(bonus.begin() + 26 * 4, bonus.begin() + 27 * 4);
     }
     for (unsigned i = 0; i < blocks[20].size(); i += 4)
         if (Get(blocks[20].data() + i) > 2) throw std::runtime_error("Invalid bonus-shop unlock state.");
@@ -313,6 +369,35 @@ void Adapt(Blocks &blocks, SaveRegion source, SaveRegion target)
     if (player >= 3) throw std::runtime_error("Invalid saved player.");
     Put(blocks[27].data() + 0x2c, playerBases[Index(target)] + player * 0x350);
     if (target == SaveRegion::JP) blocks[11].erase(blocks[11].begin() + 8 + 87 * 4, blocks[11].begin() + 8 + 88 * 4);
+}
+
+// JP and EU/US use different on-card block sizes, but the host structures
+// follow the EU-sized layout.  Keep JP event/NPC identities intact while
+// adding/removing only the layout padding and option trailer.
+void NormalizeLayout(Blocks &blocks, SaveRegion region)
+{
+    if (region == SaveRegion::JP)
+        blocks[11].insert(blocks[11].begin() + 8 + 1780 * 4, 4, 0);
+    if (region != SaveRegion::EU)
+    {
+        MoveBonusToHost(blocks);
+        blocks[20].erase(blocks[20].begin() + 26 * 4, blocks[20].begin() + 27 * 4);
+    }
+    RebaseNpc(blocks, RegionalNpcBase(region), HostNpcBase);
+    SetPlayerBase(blocks, HostPlayerBase);
+}
+
+void DenormalizeLayout(Blocks &blocks, SaveRegion region)
+{
+    if (region == SaveRegion::JP)
+    {
+        blocks[11].erase(blocks[11].begin() + 8 + 1780 * 4,
+                         blocks[11].begin() + 8 + 1781 * 4);
+    }
+    if (region != SaveRegion::EU)
+        MoveBonusToRegional(blocks, region);
+    RebaseNpc(blocks, HostNpcBase, RegionalNpcBase(region));
+    SetPlayerBase(blocks, playerBases[Index(region)]);
 }
 void Timing(Bytes &native, unsigned from, unsigned to)
 {
@@ -336,6 +421,14 @@ const char *RegionFolder(SaveRegion region)
     const char *names[] = {"BESLES-53825ZERO-BD", "BASLUS-21244ZERO-BD", "BISLPS-25544ZERO-BD"};
     return names[Index(region)];
 }
+SaveRegion RuntimeRegion()
+{
+#ifdef REIPAN_SLPS_25544_CHS
+    return SaveRegion::JP;
+#else
+    return SaveRegion::EU;
+#endif
+}
 const char *RegionLabel(SaveRegion region)
 {
     const char *names[] = {"Europe", "USA", "Japan"};
@@ -346,7 +439,8 @@ size_t RegionalSize(SaveRegion region)
     Index(region);
     return region == SaveRegion::US ? 63474 : 63470;
 }
-bool ImportRegion(const Bytes &data, SaveRegion region, Bytes &native, std::string &error, unsigned eu_hz)
+bool ImportRegion(const Bytes &data, SaveRegion region, Bytes &native, std::string &error,
+                  unsigned eu_hz, SaveRegion target)
 {
     try
     {
@@ -354,13 +448,23 @@ bool ImportRegion(const Bytes &data, SaveRegion region, Bytes &native, std::stri
         if (data.size() == NativeSize() && region == SaveRegion::EU) return ToNative(data, native, error);
         if (data.size() != RegionalSize(region) || !Checksum(data) || Empty(data)) throw std::runtime_error("Invalid regional slot size or checksum.");
         auto blocks = Split(data, region);
-        Adapt(blocks, region, SaveRegion::EU);
+        if (region == target)
+            NormalizeLayout(blocks, region);
+        else
+        {
+            Adapt(blocks, region, target);
+            NormalizeLayout(blocks, target);
+        }
         Bytes result;
         if (!ToNative(Join(blocks), result, error)) return false;
         Timing(result, region == SaveRegion::EU ? eu_hz : 30, 30);
         native = std::move(result); error.clear(); return true;
     }
     catch (const std::exception &e) { error = e.what(); return false; }
+}
+bool ImportRuntimePs2(const Bytes &data, Bytes &native, std::string &error, unsigned eu_hz)
+{
+    return ImportRegion(data, RuntimeRegion(), native, error, eu_hz, RuntimeRegion());
 }
 bool ExportRegion(const Bytes &native, SaveRegion region, Bytes &data, std::string &error, unsigned eu_hz)
 {
@@ -373,7 +477,15 @@ bool ExportRegion(const Bytes &native, SaveRegion region, Bytes &data, std::stri
         Bytes ps2;
         if (!ToPs2(canonical, ps2, error)) return false;
         auto blocks = Split(ps2, SaveRegion::EU);
-        Adapt(blocks, SaveRegion::EU, region);
+        const auto source = RuntimeRegion();
+        if (source == SaveRegion::EU)
+            Adapt(blocks, SaveRegion::EU, region);
+        else
+        {
+            DenormalizeLayout(blocks, source);
+            if (source != region)
+                Adapt(blocks, source, region);
+        }
         data = Join(blocks); error.clear(); return true;
     }
     catch (const std::exception &e) { error = e.what(); return false; }
