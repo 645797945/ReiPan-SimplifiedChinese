@@ -55,7 +55,10 @@ size_t       ReiPan_FileWrite(ReiPan_File *f, const void *buf, size_t size);
 int          ReiPan_FileSeek(ReiPan_File *f, int64_t offset, int whence);
 int64_t      ReiPan_FileTell(ReiPan_File *f);
 int64_t      ReiPan_FileStreamSize(ReiPan_File *f);
-void         ReiPan_FileCloseHandle(ReiPan_File *f);
+// Pushes written bytes out to the disk.  0 on success, -1 on failure.
+int          ReiPan_FileFlush(ReiPan_File *f);
+// 0 on success, -1 if the last of the data could not be written.
+int          ReiPan_FileCloseHandle(ReiPan_File *f);
 
 #ifdef __cplusplus
 }

@@ -7,11 +7,12 @@
  *  of it is a filesystem rather than a "no card inserted" stub -- with the
  *  latter the whole system/mc folder would be unreachable code.
  *
- *  PORT DEVIATION, deliberate: this file talks to std::filesystem directly
- *  rather than going through reipan/io/reipan_file.  That wrapper is a stream
- *  API and has no notion of directories, creation, enumeration or deletion --
- *  all four of which libmc is.  Growing it a directory API for one consumer
- *  would be worse than this note.
+ *  PORT DEVIATION, deliberate: directories go through std::filesystem rather
+ *  than reipan/io/reipan_file.  That wrapper is a stream API and has no notion
+ *  of creating, listing or deleting one, and growing it a directory API for one
+ *  consumer would be worse than this note.  The files themselves do go through
+ *  it: SDL takes the path as UTF-8 on every platform, where std::fopen() on
+ *  Windows cannot open anything under a user folder named "José".
  *
  *  The asynchronous handshake is preserved, because every system/mc module is
  *  a step machine built around it: a request does its work immediately, parks
@@ -35,11 +36,12 @@
 #include <system_error>
 #include <vector>
 
-#include <cerrno>
 #include <cstdio>
 #include <cstring>
 
+#include "../reipan/io/reipan_file.h"
 #include "../reipan/io/reipan_paths.h"
+#include "../reipan/save/reipan_save_paths.h"
 
 namespace
 {
@@ -52,8 +54,8 @@ const int MC_MAX_OPEN_FILES = 8;
 
 struct McFile
 {
-    std::FILE  *fp;
-    std::string path;
+    ReiPan_File          *fp;
+    std::filesystem::path path;
 };
 
 McFile open_files[MC_MAX_OPEN_FILES];
@@ -76,7 +78,7 @@ std::filesystem::path CardRoot(int port, int slot)
         return std::filesystem::path(".") / leaf;
     }
 
-    return std::filesystem::path(path);
+    return std::filesystem::u8path(path);
 }
 
 /* The game hands over names in three shapes: "DIR", "/DIR/FILE" and the
@@ -116,7 +118,7 @@ int PostResult(int result)
 
 /* ---- handles ----------------------------------------------------------- */
 
-int AllocHandle(std::FILE *fp, const std::string &path)
+int AllocHandle(ReiPan_File *fp, const std::filesystem::path &path)
 {
     int i;
 
@@ -143,7 +145,34 @@ McFile *GetHandle(int fd)
     return &open_files[fd];
 }
 
+/* The game's step machines give up on a failed write without closing its file.
+ * On Windows SDL shares a file it has open for writing with nobody, so a handle
+ * left behind has to go before that file can be opened or deleted again. */
+void CloseLeftOpen(const std::filesystem::path &path)
+{
+    for (McFile &file : open_files)
+    {
+        if (file.fp != 0 && file.path == path)
+        {
+            ReiPan_FileCloseHandle(file.fp);
+            file.fp = 0;
+            file.path.clear();
+        }
+    }
+}
+
 /* ---- space ------------------------------------------------------------- */
+
+/* Why `size` bytes did not reach `path`: SDL says only that they did not, so
+ * ask whether the disk holding it has room for them. */
+int WriteFailure(const std::filesystem::path &path, std::uintmax_t size)
+{
+    std::error_code ec;
+    const std::filesystem::space_info space =
+        std::filesystem::space(path.parent_path(), ec);
+
+    return (!ec && space.available < size) ? sceMcResFullDevice : sceMcResFailReplace;
+}
 
 int Clusters(std::uintmax_t bytes)
 {
@@ -189,7 +218,7 @@ int sceMcInit(void)
     {
         if (open_files[i].fp != 0)
         {
-            std::fclose(open_files[i].fp);
+            ReiPan_FileCloseHandle(open_files[i].fp);
             open_files[i].fp = 0;
         }
     }
@@ -315,7 +344,7 @@ int sceMcGetDir(int port, int slot, const char *name, unsigned int mode,
     for (std::filesystem::directory_iterator it(dir, ec), end;
          it != end && !ec && count < maxent; it.increment(ec))
     {
-        std::string leaf = it->path().filename().string();
+        std::string leaf = ReiPanSave::PathUtf8(it->path().filename());
 
         if (leaf.size() >= sizeof(table[count].EntryName))
         {
@@ -346,7 +375,7 @@ int sceMcOpen(int port, int slot, const char *name, int mode)
     std::filesystem::path path;
     std::error_code       ec;
     const char           *fmode;
-    std::FILE            *fp;
+    ReiPan_File          *fp;
     int                   fd;
 
     if (init_done == 0)
@@ -370,16 +399,17 @@ int sceMcOpen(int port, int slot, const char *name, int mode)
         fmode = "rb";
     }
 
-    fp = std::fopen(path.string().c_str(), fmode);
+    CloseLeftOpen(path);
+    fp = ReiPan_FileOpen(ReiPanSave::PathUtf8(path).c_str(), fmode);
     if (fp == 0)
     {
         return PostResult(sceMcResNoEntry);
     }
 
-    fd = AllocHandle(fp, path.string());
+    fd = AllocHandle(fp, path);
     if (fd < 0)
     {
-        std::fclose(fp);
+        ReiPan_FileCloseHandle(fp);
         return PostResult(sceMcResUpLimitHandle);
     }
 
@@ -403,9 +433,8 @@ int sceMcClose(int fd)
         return PostResult(sceMcResNoEntry);
     }
 
-    const int closed = std::fclose(f->fp);
-    const int result = closed == 0 ? sceMcResSucceed
-        : (errno == ENOSPC ? sceMcResFullDevice : sceMcResFailReplace);
+    const int result = ReiPan_FileCloseHandle(f->fp) == 0
+        ? sceMcResSucceed : WriteFailure(f->path, MC_CLUSTER_SIZE);
     f->fp = 0;
     f->path.clear();
 
@@ -428,7 +457,7 @@ int sceMcRead(int fd, void *buff, int size)
         return PostResult(sceMcResNoEntry);
     }
 
-    got = std::fread(buff, 1, (std::size_t)size, f->fp);
+    got = ReiPan_FileRead(f->fp, buff, (std::size_t)size);
     return PostResult((int)got);
 }
 
@@ -448,9 +477,9 @@ int sceMcWrite(int fd, const void *buff, int size)
         return PostResult(sceMcResNoEntry);
     }
 
-    put = std::fwrite(buff, 1, (std::size_t)size, f->fp);
-    if (put != (std::size_t)size || std::fflush(f->fp) != 0)
-        return PostResult(errno == ENOSPC ? sceMcResFullDevice : sceMcResFailReplace);
+    put = ReiPan_FileWrite(f->fp, buff, (std::size_t)size);
+    if (put != (std::size_t)size || ReiPan_FileFlush(f->fp) != 0)
+        return PostResult(WriteFailure(f->path, (std::uintmax_t)size));
     return PostResult((int)put);
 }
 
@@ -500,6 +529,7 @@ int sceMcDelete(int port, int slot, const char *name)
         return PostResult(sceMcResNotEmpty);
     }
 
+    CloseLeftOpen(path);
     std::filesystem::remove(path, ec);
     return PostResult(ec ? sceMcResDeniedPermit : sceMcResSucceed);
 }
