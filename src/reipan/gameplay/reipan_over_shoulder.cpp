@@ -208,6 +208,17 @@ struct ShoulderMovement
 };
 ShoulderMovement g_movement;
 
+/* A stair or damage state can pause ordinary movement for a few frames. Keep
+ * the user's toggled run choice through that pause while clearing per-frame
+ * sampling and turn state. Explicit stop, camera disable, settings changes,
+ * and script locks still clear run_toggle at their existing call sites. */
+void ResetMovementSample(void)
+{
+    const bool run_toggle = g_movement.run_toggle;
+    g_movement = {};
+    g_movement.run_toggle = run_toggle;
+}
+
 /* Where the player was when this camera last had the screen. */
 int   g_resume_valid = 0;
 float g_resume_pos[3];
@@ -1094,7 +1105,7 @@ void ReiPan_OverShoulderCameraCtrl(void)
 
     // Menu phases can keep CameraMain running while skipping PlayerMain.
     if (!g_movement.sampled || !FreeToWalk(plyr))
-        g_movement = {};
+        ResetMovementSample();
     g_movement.sampled = false;
     if (PlayerInOrdinaryControl(plyr))
     {
@@ -1162,7 +1173,7 @@ int ReiPan_OverShoulderMovement(float direction)
     const PLYR_WRK *plyr = Player();
     if (!g_active || g_pivot_owner != plyr || !FreeToWalk(plyr) || GetSysWrk()->count - g_ctrl_tick > 1u)
     {
-        g_movement = {};
+        ResetMovementSample();
         return 0;
     }
 
