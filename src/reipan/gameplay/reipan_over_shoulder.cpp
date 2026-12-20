@@ -156,6 +156,7 @@ float g_shoulder_scale = 1.0f;
 float g_pivot[3];
 int   g_pivot_valid = 0;
 const PLYR_WRK *g_pivot_owner = nullptr;
+const PLYR_WRK *g_finder_sync_owner = nullptr;
 int   g_hide_model = 0;
 int   g_blend_hide = 0;
 
@@ -946,6 +947,14 @@ int ReiPan_OverShoulderEnabled(void)
     return g_set.enabled;
 }
 
+int ReiPan_OverShoulderFinderKeepFacing(void)
+{
+    const PLYR_WRK *plyr = Player();
+    return g_set.enabled && g_active && g_game_camera == REIPAN_OTS_CAM_MAP &&
+           plyr != nullptr && g_pivot_owner == plyr &&
+           GetSysWrk()->count - g_ctrl_tick <= 1u && FreeToWalk(plyr);
+}
+
 void ReiPan_OverShoulderSetEnabled(int enabled)
 {
     EnsureSettings();
@@ -960,12 +969,55 @@ void ReiPan_OverShoulderSetEnabled(int enabled)
     g_set.enabled = enabled;
     if (!enabled)
     {
+        g_finder_sync_owner = nullptr;
         g_movement = {};
         g_active = 0;
         g_was_active = 0;
         g_hide_model = 0;
         g_blend_hide = 0;
     }
+}
+
+static void SyncFinderFacingOnEntry(const PLYR_WRK *plyr)
+{
+    if (g_finder_sync_owner == nullptr)
+        return;
+
+    if (!g_set.enabled || plyr == nullptr || plyr != g_finder_sync_owner ||
+        !PlayerInHand(plyr) || plyr->mode != PLYR_MODE_NORMAL ||
+        plyr->status == 1 || plyr->status == 3)
+    {
+        g_finder_sync_owner = nullptr;
+        return;
+    }
+
+    const u_long flags = plyr->flags;
+    if ((flags & PLYR_FLG_400000) != 0)
+    {
+        /* The normal raise can run with either no camera note or the room
+         * camera note. Keep the request through both cases, but never carry it
+         * through a special camera. */
+        if (g_game_camera == REIPAN_OTS_CAM_NONE || g_game_camera == REIPAN_OTS_CAM_MAP)
+            return;
+        g_finder_sync_owner = nullptr;
+        return;
+    }
+
+    if ((flags & PLYR_FLG_800000) != 0 && g_game_camera == REIPAN_OTS_CAM_FINDER)
+    {
+        /* Keep this current while the stock finder owns the screen. Its aim
+         * code can change rot[1] after the entry call. */
+        g_yaw = Wrap(plyr->rot[1]);
+        return;
+    }
+
+    if ((flags & PLYR_FLG_1000000) != 0 && g_game_camera == REIPAN_OTS_CAM_MAP)
+    {
+        /* Normal lowering has already restored hold_yaw for the status-4
+         * attacker animation by the time CameraMain reaches us. */
+        g_yaw = Wrap(plyr->rot[1]);
+    }
+    g_finder_sync_owner = nullptr;
 }
 
 void ReiPan_OverShoulderBeginFrame(void)
@@ -1035,6 +1087,8 @@ void ReiPan_OverShoulderCameraCtrl(void)
     g_debug.guiding = 0;
     g_debug.game_camera = g_game_camera;
     g_ctrl_tick = GetSysWrk()->count;
+
+    SyncFinderFacingOnEntry(plyr);
 
     /* Each change of the game's camera while this one is on, in the log, so
      * a place where it does not take over can be told apart from the rest. */
@@ -1260,13 +1314,21 @@ int ReiPan_OverShoulderMoveYaw(float stock_yaw, int stick_held, float *yaw)
     return 1;
 }
 
-void ReiPan_OverShoulderFinderStart(float *facing, float *pitch)
+void ReiPan_OverShoulderFinderStart(float *facing, float *pitch, int from_gamepad)
 {
+    g_finder_sync_owner = nullptr;
     if (!g_set.enabled || !g_active || facing == nullptr || pitch == nullptr)
     {
         return;
     }
-    *facing = g_yaw;
+    if (from_gamepad)
+    {
+        g_finder_sync_owner = Player();
+    }
+    else
+    {
+        *facing = g_yaw;
+    }
     /* The viewfinder's own range is -60..60 degrees. */
     *pitch = Clamp(ViewPitch(g_pitch), Deg(-45.0f), Deg(45.0f));
 }
