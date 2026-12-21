@@ -237,11 +237,11 @@ bool ReiPan_RendererSetWindowedSize(int width, int height);
  *             was composed for, with no widescreen extension at all.
  *   CUSTOM    the ratio passed to Set, clamped to 0.5 .. 5.0.
  *
- * Note ORIGINAL is 640:448 (~1.43), not 4:3.  The camera retains the ROM
- * vertical pixel scale so the original character and texture size stay fixed.
- * Output aspect expansion is handled independently by the g_view_extend_x/y
- * projection and present paths.  Selecting 4_3 composes that preserved frame
- * for a 4:3 window instead of changing the camera field of view. */
+ * Note ORIGINAL is 640:448 (~1.43), not 4:3.  The PC render target uses square
+ * pixels, and the camera's vertical FOV stays fixed while output aspect
+ * expansion is handled by the g_view_extend_x/y projection and present paths.
+ * Selecting 4_3 composes that fixed-pixel frame for a 4:3 window instead of
+ * changing the camera field of view. */
 enum
 {
     REIPAN_ASPECT_AUTO = 0,
