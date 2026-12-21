@@ -290,9 +290,17 @@ bool DecodeOne(AVFrame *dst)
             return false;
         }
 
-        /* Keep the backlog bounded: everything before the parser's cursor has
-         * been consumed and a movie is megabytes long. */
-        if (g_video.es_read > (1u << 20))
+        /* Do not compact on every fixed-size prefix while the demuxer is still
+         * ahead of playback.  std::vector::erase() moves the whole remaining
+         * elementary stream, so the old 1 MiB trigger caused a periodic main
+         * thread stall whose cost grew with the movie.  Compact only after the
+         * consumed prefix is at least half of the current payload, or once the
+         * input has ended.  The live buffer remains bounded by roughly twice the
+         * useful parser backlog while avoiding repeated large memmoves. */
+        const size_t kCompactionBytes = 1u << 20;
+        const size_t payload_size = g_video.PayloadSize();
+        if (g_video.es_read > kCompactionBytes &&
+            (g_video.input_ended || g_video.es_read >= payload_size / 2))
         {
             g_video.es.erase(g_video.es.begin(),
                              g_video.es.begin() + (long)g_video.es_read);
