@@ -321,15 +321,10 @@ static int MsgViewDrawTitle(const B2D_HOOK_ARGS *args)
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// Hook of the page number item: "page / pages", the separator is message
-// (0x82, 6) and the numbers sit around x + 0x18. FF3 0x0014d498.
+// Hook of the page number item: "page / pages". The separator and placement
+// follow the selected SLPS_255.44 message set. FF3 0x0014d498.
 static int MsgViewDrawPageNum(const B2D_HOOK_ARGS *args)
 {
-#ifdef REIPAN_SLPS_25544_CHS
-    // SLPS_255.44's hook at 0x0014d470 draws nothing. Its group 0x82
-    // contains memory-card prompts, including the port's separator ID.
-    (void)args;
-#else
     const int *xy    = (const int *)args->t1;
     int        alpha = (int)args->stack[2];
     int        x     = xy[0];
@@ -340,12 +335,19 @@ static int MsgViewDrawPageNum(const B2D_HOOK_ARGS *args)
     SetCurColorPacked((u_int)args->t3);
     page  = MsgGetPage() + 1;
     pages = MsgGetPageBreakNum(msg_view.msg0, msg_view.msg1 + 2);
+#ifdef REIPAN_SLPS_25544_CHS
+    /* SLPS_255.44 0x0014c468: the document viewer's page counter uses
+     * message (0x81, 6) as its separator. */
+    PrintNumber(page, x, y, 0x2d, alpha & 0xff, 0, 1);
+    MsgPrintAt(0x81, 6, x + NumGetDigits(page, 1) * 0xc + 1, y, alpha, 0, 0, 0, 0);
+    PrintNumber(pages, x + NumGetDigits(page, 1) * 0xc + 0xf, y, 0x2d, alpha & 0xff, 0, 1);
+#else
     PrintNumber(page, x + 0x18 - NumGetDigits(page, 1) * 0xc, y, 0x2d, alpha & 0xff, 0, 1);
     MsgPrintAt(0x82, 6, x + 0x1b, y, alpha, 0, 0, 0, 0);
     PrintNumber(pages, x + 0x18 + MsgGetLineWidth(GetMsgDataAddr(0x82, 6), nullptr), y, 0x2d,
                 alpha & 0xff, 0, 1);
-    SetDefaultGsDrawState();
 #endif
+    SetDefaultGsDrawState();
     return 0;
 }
 
