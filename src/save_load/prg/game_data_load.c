@@ -2,6 +2,7 @@
 #include <cstring>
 #include "system/mc/prg/mc_check_dir.h"
 #include "reipan/save/reipan_save_codec.h"
+#include "reipan/save/reipan_save_region.h"
 #include "reipan/save/reipan_save_pages.h"
 #include "reipan/reipan_memory.h"
 #include "reipan/io/reipan_log.h"
@@ -736,12 +737,30 @@ static void McLoadGameMcLoadWait(void)
             auto *data = (uint8_t *)mc_load_data_buff;
             ReiPanSave::Bytes disk(data, data + reipan_slot_disk_size), native;
             std::string error;
-            if (!ReiPanSave::ToNative(disk, native, error) ||
+            if (!ReiPanSave::ImportRuntimePs2(disk, native, error) ||
                 !ReiPanSave::PrepareLoaded(native,
                     (const uint8_t *)ReiPan_GetHostPointer(EVENT_DATA_ADDR),
                     GetFileSize(EventGetMode() == 2 ? EVENT_DB_OBJ : EVENT_OBJ), error))
             {
                 ReiPan_LogPrintf("PS2 save import rejected: %s\n", error.c_str());
+                LiberateDataMemoryArea(&mc_load_data_buff);
+                mc_load_wrk.step = MLG_STEP_ERROR_INIT;
+                mc_load_wrk.msg = MLG_MSG_GAME_BROKEN;
+                return;
+            }
+            std::memcpy(data, native.data(), native.size());
+        }
+        else if (reipan_slot_disk_size == (int)ReiPanSave::NativeSize())
+        {
+            auto *data = (uint8_t *)mc_load_data_buff;
+            ReiPanSave::Bytes native(data, data + reipan_slot_disk_size);
+            std::string error;
+            if (!ReiPanSave::PrepareLoaded(native,
+                    (const uint8_t *)ReiPan_GetHostPointer(EVENT_DATA_ADDR),
+                    GetFileSize(EventGetMode() == 2 ? EVENT_DB_OBJ : EVENT_OBJ), error))
+            {
+                ReiPan_LogPrintf("Native save rejected: %s\n", error.c_str());
+                LiberateDataMemoryArea(&mc_load_data_buff);
                 mc_load_wrk.step = MLG_STEP_ERROR_INIT;
                 mc_load_wrk.msg = MLG_MSG_GAME_BROKEN;
                 return;

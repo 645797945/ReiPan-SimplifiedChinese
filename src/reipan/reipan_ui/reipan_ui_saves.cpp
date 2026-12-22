@@ -195,10 +195,11 @@ void Refresh()
             Bytes native, encoded;
             const auto options = Options(output_region);
             if (ImportRegion(source.save.files.at("Zero3Play" + std::to_string(i)), source.save.region,
-                             native, slot.issue, options.source_hz ? options.source_hz : slot.hz) && exporting)
+                             native, slot.issue, options.source_hz ? options.source_hz : slot.hz,
+                             RuntimeRegion()) && exporting)
             {
                 ExportRegion(native, output_region, encoded, slot.issue, options.target_hz);
-                slot.notice = RegionNotice(source.save.region, output_region);
+                slot.notice = RegionNotice(RuntimeRegion(), output_region);
             }
             if (!slot.issue.empty()) { selected[i] = false; destination[i] = -1; }
         }
@@ -903,13 +904,13 @@ void Draw(SDL_Window* window)
         if (!exporting && source_ok)
         {
             ImGui::Text("%s -> %s", Translate(RegionLabel(source.save.region)).data(),
-                        Translate(RegionLabel(SaveRegion::EU)).data());
-            if (source.save.region == SaveRegion::EU)
+                        Translate(RegionLabel(RuntimeRegion())).data());
+            if (source.save.region == RuntimeRegion())
             {
                 ImGui::SetNextItemWidth(260.f);
                 if (ImGui::Combo(UiText("Source timing"), &source_clock, "Automatic (stock PAL)\0 50 Hz PAL\0 60 Hz / older port exports\0")) Refresh();
             }
-            const auto notes = RegionNotice(source.save.region, SaveRegion::EU);
+            const auto notes = RegionNotice(source.save.region, RuntimeRegion());
             if (!notes.empty())
             {
                 ImGui::TextWrapped("%s", notes.c_str());
@@ -1007,7 +1008,7 @@ void Draw(SDL_Window* window)
             ImGui::SetNextItemWidth(220.f);
             ImGui::Combo(UiText("Target timing"), &output_clock, "50 Hz PAL\0 60 Hz\0");
         }
-        const auto notes = RegionNotice(SaveRegion::EU, output_region);
+        const auto notes = RegionNotice(RuntimeRegion(), output_region);
         if (!notes.empty())
         {
             ImGui::TextWrapped("%s", Translate(notes).data());

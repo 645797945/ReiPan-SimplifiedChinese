@@ -157,7 +157,7 @@ static const GRA3DCAMERA s_CameraDefault =
     0.5f,               // fNearZ
     3050.0f,            // fFarZ
     1.0f,               // fAspectX
-    0.875f,             // fAspectY
+    1.0f,               // fAspectY -- the PC render target uses square pixels
     2048.0f,            // fCenterX
     2048.0f,            // fCenterY
     0.5f,               // fZmin

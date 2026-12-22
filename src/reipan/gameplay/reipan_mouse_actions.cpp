@@ -205,6 +205,11 @@ u_short ReiPan_MouseActionPadBits(void)
     return (u_short)(held | NextShot());
 }
 
+int ReiPan_MouseActionSentPress(u_short mask)
+{
+    return (g_last_shot & mask) != 0;
+}
+
 int ReiPan_MouseActionLowerRequested(void)
 {
     return g_hold_release_pending;

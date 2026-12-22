@@ -18,6 +18,14 @@ namespace ReiPanSave
 {
 namespace
 {
+constexpr int RuntimeEventCount()
+{
+#ifdef REIPAN_SLPS_25544_CHS
+    return 1780;
+#else
+    return 1781;
+#endif
+}
 constexpr std::array<size_t, 60> sizes = {
     414, 66,  8,    164,   80,   360,  5040, 3600, 3600, 2400, 484, 7136, 96,  508,  8,
     6,   8,   20,   16,    16,   132,  434,  16,   16,   44,   448, 64,   76,  2544, 24,
@@ -268,7 +276,7 @@ bool ValidateEvents(const Bytes &d, std::string &error)
         for (unsigned i = 0; i < (block == 7 ? 150u : 450u); ++i, p += stride)
         {
             int event = block == 7 ? I32(p) : I16(p + 2);
-            if (event < -1 || event >= 1781)
+            if (event < -1 || event >= RuntimeEventCount())
                 return Fail(error, "Invalid saved event ID.");
             if (event < 0)
                 continue;
@@ -301,9 +309,9 @@ bool PrepareLoaded(Bytes &native, const uint8_t *events, size_t size, std::strin
     for (unsigned t = 0; t < 7; ++t)
     {
         tables[t] = uint32_t(Get(events + t * 4, 4));
-        if (tables[t] > size || size - tables[t] < 1781 * 4)
+        if (tables[t] > size || size - tables[t] < size_t(RuntimeEventCount()) * 4)
             return Fail(error, "Invalid event asset tables.");
-        for (unsigned e = 0; e < 1781; ++e)
+        for (unsigned e = 0; e < unsigned(RuntimeEventCount()); ++e)
         {
             auto a = uint32_t(Get(events + tables[t] + e * 4, 4));
             if (a < size)
@@ -334,7 +342,7 @@ bool PrepareLoaded(Bytes &native, const uint8_t *events, size_t size, std::strin
                 block == 7 ? offsetof(EV_EXE_CTRL, event_addr) : offsetof(EV_CTRL_CENTER, exe_addr);
             auto cursor = Get(p + at, sizeof(void *));
             if (start >= size || end == starts.end() || cursor >= *end - start)
-                return Fail(error, "Saved event cursor does not match the EU event assets.");
+                return Fail(error, "Saved event cursor does not match the runtime event assets.");
         }
     }
     auto *game = native.data() + BlockOffset(27, true);
