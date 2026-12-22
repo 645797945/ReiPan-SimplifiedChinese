@@ -406,6 +406,7 @@ void   gra3dcamSetClip(float fNearZ, float fFarZ);
 void   gra3dcamSetType(int type);           // G3DCAMPROJECTIONTYPE
 float *_GetClipVolume(void);
 float *_GetClipVolumeV(void);
+float  gra3dProjectionHeightScale(void);
 void   gra3dCalcWorldScreenMatrix(float (*mat)[4], GRA3DCAMERA *pCam, int bFixup);
 void   gra3dApplyCamera(GRA3DCAMERA *pCam, int bFixup, int bStabilize);
 void   _gra3dSetCameraForce(GRA3DCAMERA *pCamera);

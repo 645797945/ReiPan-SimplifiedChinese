@@ -918,7 +918,7 @@ void EffCandleFreaDraw(float scale, float h, float *pos, int Depth, int R, int G
     for (i = 0; i < 4; i++)
     {
         sceVu0RotTransPers(ivec[i], slm, vpos[i], 0);
-        if ((u_int)(ivec[i][0] - 0x4000) > 0x8000 || (u_int)(ivec[i][1] - 0x4000) > 0x8000
+        if (EffOutsideGuardBand(ivec[i][0], ivec[i][1])
             || (u_int)(ivec[i][2] - 1) > 0xfffffe)
             return;
     }
@@ -1033,7 +1033,7 @@ void EffBlueFireFreaDraw(float scale, float h, float *pos, int Depth, int R, int
             g->Q = 1.0f / (float)g->iv[3];
             g->T = g->t * g->Q;
             g->S = g->s * g->Q;
-            g->clip = (u_int)(g->iv[0] - 0x4000) > 0x8000 || (u_int)(g->iv[1] - 0x4000) > 0x8000
+            g->clip = EffOutsideGuardBand(g->iv[0], g->iv[1])
                       || (u_int)(g->iv[2] - 1) > 0xfffffe;
         }
     }
@@ -1146,7 +1146,7 @@ void EffCandleFlameOneDraw(float scale, float *pos, int R, int G, int B, int Alp
     for (i = 0; i < 4; i++)
     {
         sceVu0RotTransPers(ivec[i], slm, CandlePolyDat[i], 0);
-        if ((u_int)(ivec[i][0] - 0x4000) > 0x8000 || (u_int)(ivec[i][1] - 0x4000) > 0x8000
+        if (EffOutsideGuardBand(ivec[i][0], ivec[i][1])
             || (u_int)(ivec[i][2] - 1) > 0xfffffe)
             return;
     }
@@ -1325,7 +1325,7 @@ void SubCandleFlameDraw(EFFECT_CONT *ec)
         {
             // FF3 reads its own stack copy of the quad (data 0x352eb0), CandlePolyDat's values.
             sceVu0RotTransPers(ivec[i][j], LocalScreen[i], CandlePolyDat[j], 0);
-            if ((u_int)(ivec[i][j][0] - 0x4000) > 0x8000 || (u_int)(ivec[i][j][1] - 0x4000) > 0x8000
+            if (EffOutsideGuardBand(ivec[i][j][0], ivec[i][j][1])
                 || (u_int)(ivec[i][j][2] - 1) > 0xfffffe)
                 return;
         }
@@ -1563,7 +1563,7 @@ static void *EffManyCandleCtrl(MANY_CANDLE_CTRL *pCandleCtrl)
             int *iv = ivec[PolyNo * 4 + j];
 
             sceVu0RotTransPers(iv, LocalScreen, CandlePolyDat[j], 0);
-            if ((u_int)(iv[0] - 0x4000) > 0x8000 || (u_int)(iv[1] - 0x4000) > 0x8000
+            if (EffOutsideGuardBand(iv[0], iv[1])
                 || (u_int)(iv[2] - 0xff) > 0xffff00)
             {
                 ClipFlg = 1;
@@ -1589,7 +1589,7 @@ static void *EffManyCandleCtrl(MANY_CANDLE_CTRL *pCandleCtrl)
             int *iv = ivecFrea[PolyNo * 4 + j];
 
             sceVu0RotTransPers(iv, LocalScreen, CandlePolyDat[j], 0);
-            if ((u_int)(iv[0] - 0x4000) > 0x8000 || (u_int)(iv[1] - 0x4000) > 0x8000
+            if (EffOutsideGuardBand(iv[0], iv[1])
                 || (u_int)(iv[2] - 0xff) > 0xffff00)
             {
                 ClipFlg = 1;
@@ -1725,7 +1725,7 @@ static void SubHalo(float *p, int type, int textp, u_int z, u_char r, u_char g, 
     for (i = 0; i < 4; i++)
     {
         sceVu0RotTransPers(ivec[i], slm, wpos[i], 0);
-        if ((u_int)(ivec[i][0] - 0x4000) > 0x8000 || (u_int)(ivec[i][1] - 0x4000) > 0x8000
+        if (EffOutsideGuardBand(ivec[i][0], ivec[i][1])
             || (u_int)(ivec[i][2] - 1) > 0xfffffe)
             return;
     }
@@ -3493,9 +3493,7 @@ int LANTERN::IsVisible()
         return 0;
     if (alpha <= 0)
         return 0;
-    if ((u_int)(scr[0] - 0x4000) > 0x8000)
-        return 0;
-    if ((u_int)(scr[1] - 0x4000) > 0x8000)
+    if (EffOutsideGuardBand(scr[0], scr[1]))
         return 0;
     return (u_int)(scr[2] - 1) <= 0xfffffe;
 }
@@ -8209,8 +8207,7 @@ static KIND1D_WRK *EffKind1DCtrl(float rate, KIND1D_WRK *wrk, SINGLE_LINK_LIST *
         for (k = 0; k < 4; k++)
         {
             sceVu0RotTransPers(kind1d_scr[num][k], slm, (float *)kind1d_quad[k], 0);
-            if ((u_int)(kind1d_scr[num][k][0] - 0x4000) > 0x8000
-                || (u_int)(kind1d_scr[num][k][1] - 0x4000) > 0x8000
+            if (EffOutsideGuardBand(kind1d_scr[num][k][0], kind1d_scr[num][k][1])
                 || (u_int)(kind1d_scr[num][k][2] - 1) > 0xfffffe)
             {
                 out = 1;
@@ -8595,7 +8592,7 @@ static void EffFallPartDraw(EFF_FALL_PART *p, int n)
     sceVu0RotTransPersN(iv, slm, vtx, 4, 0);
     for (i = 0; i < 4; i++)
     {
-        if ((u_int)(iv[i][0] - 0x4000) > 0x8000 || (u_int)(iv[i][1] - 0x4000) > 0x8000
+        if (EffOutsideGuardBand(iv[i][0], iv[i][1])
             || (u_int)(iv[i][2] - 1) > 0xfffffe)
             return;
     }
@@ -9848,7 +9845,7 @@ static void EffParticleScreenMatrix(sceVu0FMATRIX slm, GRA3DCAMERA *pCam, const 
 // 1 when a projected vertex is outside the guard band or the depth range.
 static inline int EffParticleOffScreen(const sceVu0IVECTOR v)
 {
-    return (u_int)(v[0] - 0x4000) > 0x8000 || (u_int)(v[1] - 0x4000) > 0x8000
+    return EffOutsideGuardBand(v[0], v[1])
         || (u_int)(v[2] - 1) > 0xfffffe;
 }
 
@@ -10059,7 +10056,7 @@ static void EffParticleDrawQuad(EFF_PARTICLE *p, bool surface)
 // the half-size frame copy (TBP 0x2bc0, 512 x 256, the room glow's work
 // frame) at the points' own screen positions, the arm ends jittered by
 // rand, so the frame under the particle wobbles. Only the centre carries
-// alpha. The whole cross must be inside the 640 x 448 screen. The ROM's
+// alpha. Keep the whole cross inside the visible frame. The ROM's
 // sign flips test vertex 3 among the even arms and vertex 4 among the odd
 // ones, so neither fires.
 // FF3 0x002b50f0.
@@ -10090,12 +10087,16 @@ static void EffParticleDrawDistort(EFF_PARTICLE *p)
     a = (u_char)p->Col[3];
     GetCamFaceRot(rot, p->Pos);
     EffParticleScreenMatrix(slm, pCam, rot, p->Pos);
+    float x0, y0, x1, y1;
+    ReiPan_RendererGetViewBounds(&x0, &y0, &x1, &y1);
+    float screen[5][2], sample[6][2];
     for (i = 0; i < 5; i++)
     {
         sceVu0RotTransPers(iv[i], slm, vtx[i], 0);
-        if ((u_int)(iv[i][0] - 0x6c01) > 0x27fe)    // x 1728 .. 2368 (GS pixels)
-            return;
-        if ((u_int)(iv[i][1] - 0x7201) > 0x1bfe)    // y 1824 .. 2272
+        screen[i][0] = iv[i][0] / 16.0f - 1728.0f;
+        screen[i][1] = iv[i][1] / 16.0f - 1824.0f;
+        if (screen[i][0] <= x0 || screen[i][0] >= x1 ||
+            screen[i][1] <= y0 || screen[i][1] >= y1)
             return;
         if ((u_int)(iv[i][2] - 1) > 0xfffffe)
             return;
@@ -10135,9 +10136,13 @@ static void EffParticleDrawDistort(EFF_PARTICLE *p)
             }
         }
         u = ((iv[idx][0] >> 4) - 0x6c0) * 8 + du;  // screen pixel / 2, in 1/16
+        v = ((iv[idx][1] >> 4) - 0x720) * 8 + dv;
+        // Keep signed half-resolution texels for the PC capture. Its centre
+        // maps to (160,112), including when the left or top edge is negative.
+        sample[k][0] = u / 16.0f;
+        sample[k][1] = v / 16.0f;
         if (u < 1)
             u = 1;
-        v = ((iv[idx][1] >> 4) - 0x720) * 8 + dv;
         if (v < 1)
             v = 1;
         q[0] = (u_int)p->Col[0];
@@ -10155,6 +10160,24 @@ static void EffParticleDrawDistort(EFF_PARTICLE *p)
         q += 12;
     }
     EndDmaDirectTrans((qword *)(pk + 0x2c));
+
+    // The host does not execute the GIF packet. Expand the fan, including
+    // the last arm's distinct jitter, and map the scene capture once.
+    sceGsTex0 tex0;
+    memcpy(&tex0, &pk[4], sizeof(tex0));
+    float xy[24], uv[24];
+    u_char rgba[48];
+    for (int n = 0; n < 12; ++n)
+    {
+        const int arm = n % 3 == 0 ? 0 : n / 3 + n % 3;
+        const int point = arm == 5 ? 1 : arm;
+        memcpy(xy + n * 2, screen[point], sizeof(screen[point]));
+        memcpy(uv + n * 2, sample[arm], sizeof(sample[arm]));
+        for (int c = 0; c < 3; ++c)
+            rgba[n * 4 + c] = (u_char)p->Col[c];
+        rgba[n * 4 + 3] = arm == 0 ? (u_char)a : 0;
+    }
+    ReiPan_RendererDrawTexturedTriangles2D(&tex0, xy, uv, rgba, nullptr, 12, 0, 1, 0);
 }
 
 // Tex -2: a streak. One Gouraud line (PRIM 0x49) from the particle back

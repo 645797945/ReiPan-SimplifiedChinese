@@ -13987,10 +13987,10 @@ void ReiPan_RendererSetAspectMode(int mode, float custom_ratio)
     }
     /* Negated range test, so a NaN ratio lands on the default rather than
      * reaching FitAspect -- which would divide by it. */
-    if (!(custom_ratio >= 0.5f && custom_ratio <= 5.0f))
+    if (!(custom_ratio >= 0.5f && custom_ratio <= REIPAN_MAX_CUSTOM_ASPECT))
     {
-        custom_ratio = custom_ratio > 5.0f
-                           ? 5.0f
+        custom_ratio = custom_ratio > REIPAN_MAX_CUSTOM_ASPECT
+                           ? REIPAN_MAX_CUSTOM_ASPECT
                            : (custom_ratio < 0.5f ? 0.5f : 16.0f / 9.0f);
     }
     if (g_aspect_mode != mode || g_aspect_custom != custom_ratio)

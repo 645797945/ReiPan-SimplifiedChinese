@@ -2009,7 +2009,7 @@ void DrawDisplaySettingsMenu()
         }
 
         ImGui::SetNextItemWidth(180.0f);
-        if (ImGui::SliderFloat(UiText("Custom ratio"), &custom, 0.5f, 5.0f, "%.3f"))
+        if (ImGui::SliderFloat(UiText("Custom ratio"), &custom, 0.5f, REIPAN_MAX_CUSTOM_ASPECT, "%.4f"))
         {
             ReiPan_RendererSetAspectMode(REIPAN_ASPECT_CUSTOM, custom);
         }

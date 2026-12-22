@@ -1192,7 +1192,9 @@ void ReiPan_OverShoulderCameraCtrl(void)
     memcpy(cam->vPositionOld, old, sizeof(old));
     gra3dcamSetTarget(t, 1);
     gra3dcamSetRoll(0.0f);
-    gra3dcamSetFov(Deg(g_set.fov_deg));
+    // The slider is a vertical angle in display space. Convert it to the
+    // game's lens angle without changing the stock camera's aspect fields.
+    gra3dcamSetFov(2.0f * atanf(cam->fAspectY * tanf(0.5f * Deg(g_set.fov_deg))));
     gra3dApplyCamera(nullptr, 1, 1);
 
     RememberOrbit(plyr);

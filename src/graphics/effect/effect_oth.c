@@ -2786,7 +2786,7 @@ void EffSoraDraw(void)
     cam = gra3dGetCamera();
     GetTrgtRot(gra3dcamGetPosition(), cam->vTarget, rot, 3);
     clip = _GetClipVolumeV();
-    g3dCalcViewScreenMatrixPerspective(sora_view_screen, clip[1] / tanf(0.4175f),
+    g3dCalcViewScreenMatrixPerspective(sora_view_screen, clip[1] * gra3dProjectionHeightScale() / tanf(0.4175f),
                                        cam->fAspectX, cam->fAspectY, cam->fCenterX, cam->fCenterY,
                                        cam->fZmin, cam->fZmax, cam->fNearZ, cam->fFarZ);
     SetGsRegsCached(regs, 5, 1);
@@ -4196,7 +4196,7 @@ void EffMapPartDraw(float rate, EFF_MAP_PART *mp)
     }
 
     vis = 0;
-    scale = 512.0f / cam->fFov;         // rdata 0x36f028
+    scale = 512.0f * gra3dProjectionHeightScale() / cam->fFov;         // rdata 0x36f028
     for (i = 0; i < mp->Num; i++)
     {
         part = &mp->pPart[i];
@@ -4218,8 +4218,7 @@ void EffMapPartDraw(float rate, EFF_MAP_PART *mp)
         // The guard band: x / y 0x4000..0xc000, z 1..0xffffff, both corners.
         for (k = 0; k < 2; k++)
         {
-            if ((u_int)(part->Scr[k][0] - 0x4000) > 0x8000 ||
-                (u_int)(part->Scr[k][1] - 0x4000) > 0x8000 ||
+            if (EffOutsideGuardBand(part->Scr[k][0], part->Scr[k][1]) ||
                 (u_int)(part->Scr[k][2] - 1) > 0xfffffe)
                 break;
         }
@@ -4684,6 +4683,8 @@ int draw_distortion_particles2(float (*matLocalScreen)[4], float (*matLocalClip)
     float     fog;
     float     halfw, halfh;
 
+    // These billboards use hand-built sizes alongside projected centres.
+    psize *= gra3dProjectionHeightScale();
     p = (u_long *)StartDmaDirectTrans();
     p[4] = tex0;
     p[6] = alpha;

@@ -413,7 +413,7 @@ Bytes Blank()
     Bytes data(DataSize, 0xff);
     std::fill_n(data.data(), 512, 0);
     std::memcpy(data.data(), Signature, sizeof(Signature) - 1);
-    std::memcpy(data.data() + 28, "1.2.2.0", 7);
+    std::memcpy(data.data() + 28, "1.2.3.0", 7);
     Put(data.data() + 40, 512, 2);
     Put(data.data() + 42, 2, 2);
     Put(data.data() + 44, 16, 2);

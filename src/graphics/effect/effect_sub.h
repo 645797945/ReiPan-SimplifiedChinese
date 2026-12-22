@@ -18,6 +18,9 @@ struct DISP_SPRT2;
 struct SGDFILEHEADER;
 class  ModelObject;
 
+// Projected effect vertices in GS 12.4 coordinates.
+bool EffOutsideGuardBand(int x, int y);
+
 // ---- distances and directions ----
 
 // |v2 - v1| over x and z only (FF3's Get2PLength drops y; FF2's summed all three).
