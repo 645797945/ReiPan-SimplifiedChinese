@@ -1110,8 +1110,8 @@ static_assert(sizeof(SCRDEF) == 0x20, "SCRDEF: rows of 33 are 0x420 (0x179320's 
 static_assert(offsetof(SCRDEF, vtw) == 0x10, "SCRDEF.vtw");
 
 // The polar form of a 33 x 25 grid vertex about the screen centre (FF2
-// DEFWORK; bss 0x3d4790, shared by SetDeform3..6, rebuilt when
-// eff_deform.init is set).
+// DEFWORK; bss 0x3d4790, shared by SetDeform3..6). The cache depends
+// on the view dimensions and wave pattern, independent of animation time.
 struct DEFWORK                          /* 0x18 */
 {
     /* 0x00 */ float rrr;               // the angle, g3dAtan2f(x, y)
@@ -1257,31 +1257,43 @@ static void SetDeformGridST(SCRDEF (*g)[33])
     }
 }
 
-// deform_dw for SetDeform3..6. waves is the number of crests between the
-// centre and the corner distance lm = |(320, 224)|; SetDeform3 passes lm 0
-// and divides by the corner vertex's own distance instead.
-static void SetDeformPolarInit(float waves, float lm)
+// Compute directions in the expanded view. The capture grid itself stays
+// 640x448, so convert displacements back when writing its vertices.
+struct DeformView
 {
-    float inv = 1.0f / lm;
-    int   i, j;
+    float ex, ey, waves;
+    bool useCorner;
+};
+static DeformView deform_view;
+
+static void SetDeformPolarInit(DEFWORK (*grid)[33], DeformView &view, float waves, bool useCorner)
+{
+    float ex, ey;
+    ReiPan_RendererGetViewExtend(&ex, &ey);
+    if (view.ex == ex && view.ey == ey && view.waves == waves && view.useCorner == useCorner)
+        return;
+    view = {ex, ey, waves, useCorner};
+    const float lm = sqrtf(320.0f * ex * 320.0f * ex + 224.0f * ey * 224.0f * ey);
+    const float inv = 1.0f / lm;
+    int i, j;
 
     for (i = 0; i < 25; i++)
     {
-        float fy = ((float)i * 18.666666f - 224.0f) + -0.5f;
+        float fy = ((float)i * 18.666666f - 224.0f) * ey - 0.5f;
 
         for (j = 0; j < 33; j++)
         {
-            float    fx = ((float)j * 20.0f - 320.0f) + -0.5f;
-            DEFWORK *dw = &deform_dw[i][j];
+            float    fx = ((float)j * 20.0f - 320.0f) * ex - 0.5f;
+            DEFWORK *dw = &grid[i][j];
             float    pl;
 
             dw->lll = sqrtf(fx * fx + fy * fy);
             dw->rrr = g3dAtan2f(fx, fy);
             pl = dw->lll * 3.1415927f;
-            if (lm == 0.0f)
+            if (useCorner)
             {
-                dw->mm2 = (deform_dw[0][0].lll - dw->lll) / deform_dw[0][0].lll;
-                dw->mm1 = (pl + pl) / deform_dw[0][0].lll;
+                dw->mm2 = (grid[0][0].lll - dw->lll) / grid[0][0].lll;
+                dw->mm1 = (pl + pl) / grid[0][0].lll;
             }
             else
             {
@@ -1292,6 +1304,11 @@ static void SetDeformPolarInit(float waves, float lm)
             dw->ccc = Vu0Cosf(dw->rrr);
         }
     }
+}
+
+static void PrepareDeformGrid(float waves, bool useCorner = false)
+{
+    SetDeformPolarInit(deform_dw, deform_view, waves, useCorner);
     eff_deform.init = 0;
 }
 
@@ -1311,10 +1328,10 @@ static void SetDeform0(int type, float rate, u_char alp)
     float tx[17][25];
     float ty[17][25];
     float vtw[17][25][4];
-    float fw;
-    float s;
+    float fw, s, ex, ey;
     int   i, j;
 
+    ReiPan_RendererGetViewExtend(&ex, &ey);
     fw = rate / 10.0f;
     for (i = 0; i < 17; i++)
     {
@@ -1346,10 +1363,10 @@ static void SetDeform0(int type, float rate, u_char alp)
             if (j != 0 && j != 24 && i != 0 && i != 16)
             {
                 s = Vu0Sinf(((deform0_r + (float)i * 50.0f) * 3.1415927f) / 180.0f) * fw;
-                vtw[i][j][0] += s;
+                vtw[i][j][0] += s / ex;
                 if (type == 2)
                     s = Vu0Sinf(((deform0_r + (float)j * 50.0f) * 3.1415927f) / 180.0f) * fw;
-                vtw[i][j][1] += s;
+                vtw[i][j][1] += s / ey;
             }
         }
     }
@@ -1444,8 +1461,7 @@ static void SetDeform3(int type, float rate, u_char alp)
     }
 
     fw = rate * 0.25f;
-    if (eff_deform.init != 0)
-        SetDeformPolarInit(2.0f, 0.0f);
+    PrepareDeformGrid(2.0f, true);
 
     for (i = 0; i < 25; i++)
     {
@@ -1455,8 +1471,8 @@ static void SetDeform3(int type, float rate, u_char alp)
             float lm = Vu0Sinf(dw->mm1 - deform3_r) * fw * dw->mm2;
 
             vtw[i][j][2] = 0.0f;
-            vtw[i][j][0] = dw->sss * dw->lll - dw->ccc * lm;
-            vtw[i][j][1] = dw->sss * lm + dw->ccc * dw->lll;
+            vtw[i][j][0] = (dw->sss * dw->lll - dw->ccc * lm) / deform_view.ex;
+            vtw[i][j][1] = (dw->sss * lm + dw->ccc * dw->lll) / deform_view.ey;
         }
     }
 
@@ -1533,11 +1549,11 @@ static void SetDeformShimmer(SCRDEF (*g)[33], float fw, float r, int flip)
 
             g[i][j].vtw[2] = 0.0f;
             g[i][j].vtw[3] = 0.0f;
-            g[i][j].vtw[0] = (dw->sss * dw->lll - dw->ccc * disp) + 2048.0f;
+            g[i][j].vtw[0] = (dw->sss * dw->lll - dw->ccc * disp) / deform_view.ex + 2048.0f;
             if (flip)
-                g[i][j].vtw[1] = dw->sss * disp + dw->ccc * dw->lll + 2048.0f;
+                g[i][j].vtw[1] = (dw->sss * disp + dw->ccc * dw->lll) / deform_view.ey + 2048.0f;
             else
-                g[i][j].vtw[1] = (dw->ccc * dw->lll - dw->sss * disp) + 2048.0f;
+                g[i][j].vtw[1] = (dw->ccc * dw->lll - dw->sss * disp) / deform_view.ey + 2048.0f;
         }
     }
 }
@@ -1562,8 +1578,7 @@ static void SetDeform4(int type, float rate, u_char alp)
     float fw = rate * 0.25f;
 
     SetDeformGridST(scrdef);
-    if (eff_deform.init != 0)
-        SetDeformPolarInit(12.0f, sqrtf(152576.0f));
+    PrepareDeformGrid(12.0f);
     SetDeformShimmer(scrdef, fw, deform4_r, 0);
     SetDeformStepR(&deform4_r);
 
@@ -1607,8 +1622,7 @@ static void SetDeform5(int type, float rate, u_char alp)
     }
 
     fw = rate * 0.25f;
-    if (eff_deform.init != 0)
-        SetDeformPolarInit(2.0f, sqrtf(152576.0f));
+    PrepareDeformGrid(2.0f);
     SetDeformShimmer(scrdef, fw, deform5_r, 0);
     SetDeformStepR(&deform5_r);
 
@@ -1630,8 +1644,7 @@ static void SetDeform6(int type, float rate, u_char alp)
     float fw = rate * 0.25f;
 
     SetDeformGridST(scrdef);
-    if (eff_deform.init != 0)
-        SetDeformPolarInit(2.0f, sqrtf(152576.0f));
+    PrepareDeformGrid(2.0f);
     SetDeformShimmer(scrdef, fw, deform6_r, 1);
     SetDeformStepR(&deform6_r);
 
@@ -1663,7 +1676,7 @@ static void SetDeformFanJitter(int type, float rate, u_char alp)
     float  u[230];
     float  v[230];
     u_char a[230];
-    float  ju, jv;
+    float  ju, jv, ex, ey;
     int    i;
 
     if (eff_deform.init != 0)
@@ -1707,12 +1720,13 @@ static void SetDeformFanJitter(int type, float rate, u_char alp)
     a[0] = 0;
     u[0] = deform8_x[0] * 0.5f;
     v[0] = deform8_y[0] * 0.5f;
-    ju = rate * 0.3f;
+    ReiPan_RendererGetViewExtend(&ex, &ey);
+    ju = rate * 0.3f / ex;
+    jv = rate * 0.2f / ey;
     for (i = 1; i < 0xe5; i++)
     {
         float r;
 
-        jv = rate * 0.2f;
         r = ((float)ReiPan_Rand() / REIPAN_RAND_MAXF) * ju;
         u[i] = deform8_x[i] * 0.5f + ((r + r) - ju);
         r = ((float)ReiPan_Rand() / REIPAN_RAND_MAXF) * jv;
@@ -2599,7 +2613,7 @@ void ScreenFlashWhiteShort(void)
 // ──────────────────────────────────────────────────────────────────────
 
 static DEFWORK deform_ripple_dw[25][33];    // bss 0x3d9fd8
-static int     deform_ripple_init = 1;      // sdata 0x36ef40
+static DeformView ripple_view;
 static float   deform_ripple_r;             // sdata 0x36ef38
 
 #define DEFORM_RIPPLE_TEX0 0x200000066802abc0ULL    // the copy at 0x2bc0, 640 wide
@@ -2611,7 +2625,6 @@ static float   deform_ripple_r;             // sdata 0x36ef38
 void SetDeformScrRipple(float rate, u_char alp)
 {
     static SCRDEF g[25][33];            // PC: static, the ROM stacks 0x6790 bytes
-    float lm, inv;
     int   i, j;
 
     for (i = 0; i < 25; i++)
@@ -2631,29 +2644,7 @@ void SetDeformScrRipple(float rate, u_char alp)
     }
 
     rate *= 0.25f;
-    lm  = sqrtf(152576.0f);             // |(320, 224)|
-    inv = 1.0f / lm;
-    if (deform_ripple_init != 0)
-    {
-        for (i = 0; i < 25; i++)
-        {
-            float fy = ((float)i * 18.666666f - 224.0f) + -0.5f;
-
-            for (j = 0; j < 33; j++)
-            {
-                float    fx = ((float)j * 20.0f - 320.0f) + -0.5f;
-                DEFWORK *dw = &deform_ripple_dw[i][j];
-
-                dw->lll = sqrtf(fx * fx + fy * fy);
-                dw->rrr = g3dAtan2f(fx, fy);
-                dw->mm2 = (lm - dw->lll) * inv;
-                dw->mm1 = dw->lll * 3.1415927f * 12.0f * inv;
-                dw->sss = Vu0Sinf(dw->rrr);
-                dw->ccc = Vu0Cosf(dw->rrr);
-            }
-        }
-        deform_ripple_init = 0;
-    }
+    SetDeformPolarInit(deform_ripple_dw, ripple_view, 12.0f, false);
 
     for (i = 0; i < 25; i++)
     {
@@ -2665,8 +2656,8 @@ void SetDeformScrRipple(float rate, u_char alp)
             a = a * dw->mm2 * Vu0Sinf((deform_ripple_r + dw->rrr) * 18.0f);
             g[i][j].vtw[2] = 0.0f;
             g[i][j].vtw[3] = 0.0f;
-            g[i][j].vtw[0] = (dw->sss * dw->lll - dw->ccc * a) + 2048.0f;
-            g[i][j].vtw[1] = (dw->ccc * dw->lll - dw->sss * a) + 2048.0f;
+            g[i][j].vtw[0] = (dw->sss * dw->lll - dw->ccc * a) / ripple_view.ex + 2048.0f;
+            g[i][j].vtw[1] = (dw->ccc * dw->lll - dw->sss * a) / ripple_view.ey + 2048.0f;
         }
     }
 
@@ -2809,7 +2800,7 @@ void EffSoraDraw(void)
 // The sky grid (FF3's copy of FF2's MapSky grid, out of line at 0x2b61a0):
 // an nx x ny vertex grid over the rectangle rect[0]..rect[3] at height
 // rect[0][1], projected through m (12.4 GS coordinates; a vertex outside
-// x 0..60000 / y 0..45000 is culled by x = -1, otherwise z 0 and the fog
+// x 0..60000 / y 0..45000 in the ROM is culled by x = -1, otherwise z 0 and the fog
 // 4000 - w / 4, clamped at 0); then one RGBAQ and, per cell whose four
 // corners survive and which faces the camera, one TRIFAN with fog, UV
 // running cu[0]..cu[1] x cv[0]..cv[3] texels (x 16) plus (u0, v0).
@@ -2836,6 +2827,13 @@ static u_long *EffSoraMakeGridPacket(u_long *p, sceVu0FMATRIX m, sceVu0FVECTOR *
     int    u, v;
     int    i, j, k, n;
     u_int *q;
+
+    // A single rejected vertex drops all adjoining cells. Keep the ROM's
+    // off-screen allowance beyond each expanded edge within GS 12.4 range.
+    float extendX, extendY;
+    ReiPan_RendererGetViewExtend(&extendX, &extendY);
+    const u_int maxX = (u_int)fminf(65535.0f, 60000.0f + 320.0f * 16.0f * (extendX - 1.0f));
+    const u_int maxY = (u_int)fminf(65535.0f, 45000.0f + 224.0f * 16.0f * (extendY - 1.0f));
 
     dx = (rect[1][0] - rect[0][0]) / (float)nx;
     dz = (rect[3][2] - rect[0][2]) / (float)ny;
@@ -2865,7 +2863,7 @@ static u_long *EffSoraMakeGridPacket(u_long *p, sceVu0FMATRIX m, sceVu0FVECTOR *
 
             sceVu0RotTransPers(gv, m, pos, 0);
             pos[0] += dx;
-            if ((u_int)gv[0] > 60000 || (u_int)gv[1] > 45000)
+            if ((u_int)gv[0] > maxX || (u_int)gv[1] > maxY)
             {
                 gv[0] = -1;
             }
@@ -3625,6 +3623,15 @@ void EffMenuBgEnd(int no)
         eff_menu_bg.cnt = 0;
 }
 
+static float MenuFogDistanceSquared(float x, float y, float ex, float ey)
+{
+    // The menu vignette spans the view. Only its mask follows the frame,
+    // while the underlying fog tiles and particle sizes keep their scale.
+    const float dx = x / ex;
+    const float dy = y / ey + 249.0f;
+    return dx * dx + dy * dy;
+}
+
 // One tile of `sp` (w x h pixels at x, y about the screen centre), cut into
 // divw x divh cells drawn as 4-vertex flat strips: UV scrolled by (u, v)
 // tiles and stretched `scale` times, alpha falling from `alpha` at (0, -249)
@@ -3654,6 +3661,8 @@ static void EffFogTileDraw(float u, float v, const SPRT_DAT *sp, int x, int y, i
     if (alpha == 0 || divw <= 0 || divh <= 0)
         return;
 
+    float ex, ey;
+    ReiPan_RendererGetViewExtend(&ex, &ey);
     w  = sp->w;
     h  = sp->h;
     u0 = (float)w * u;
@@ -3690,8 +3699,7 @@ static void EffFogTileDraw(float u, float v, const SPRT_DAT *sp, int x, int y, i
             {
                 int   vx = x + (int)((ix + k % 2) * w) / divw;
                 int   vy = y + (int)((iy + k / 2) * h) / divh;
-                float fy = (float)vy - -249.0f;
-                float d2 = fy * fy + (float)vx * (float)vx;
+                float d2 = MenuFogDistanceSquared((float)vx, (float)vy, ex, ey);
 
                 vtx[k].xyz[0]  = vx;
                 vtx[k].xyz[1]  = vy;
@@ -4208,6 +4216,8 @@ void EffMapPartDraw(float rate, EFF_MAP_PART *mp)
     }
 
     vis = 0;
+    float ex, ey;
+    ReiPan_RendererGetViewExtend(&ex, &ey);
     scale = 512.0f * gra3dProjectionHeightScale() / cam->fFov;         // rdata 0x36f028
     for (i = 0; i < mp->Num; i++)
     {
@@ -4265,8 +4275,8 @@ void EffMapPartDraw(float rate, EFF_MAP_PART *mp)
                     part->DrawAlpha = 0;
             }
             dx = (float)part->Scr[0][0] * 0.0625f - 2048.0f;               // rdata 0x36f02c / 0x36f030
-            dy = ((float)part->Scr[0][1] * 0.0625f - 2048.0f) - -249.0f;   // rdata 0x36f03c
-            d2 = dx * dx + dy * dy;
+            dy = (float)part->Scr[0][1] * 0.0625f - 2048.0f;
+            d2 = MenuFogDistanceSquared(dx, dy, ex, ey);
             if (d2 < 247009.0f)                                             // rdata 0x36f038: 497^2
                 part->DrawAlpha = (short)(part->DrawAlpha -
                     ((int)((float)part->DrawAlpha * sqrtf(d2 / 247009.0f)) & 0xff));

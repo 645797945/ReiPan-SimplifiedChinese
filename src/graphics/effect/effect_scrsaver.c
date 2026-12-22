@@ -601,6 +601,11 @@ void EffFilmFrameCopyDraw(float x, float y, float scw, float sch, u_char alp, in
 
     LocalCopyLtoL(1, (int)((GetSysWrk()->count & 1) * 0x1180), 0x2bc0);
     CopySprDToSpr2(&ds, &sd_half);
+    // The capture covers the window. Keep shake in logical screen units.
+    float ex, ey;
+    ReiPan_RendererGetViewExtend(&ex, &ey);
+    x /= ex;
+    y /= ey;
     ds.csx    = x + 320.0f;
     ds.csy    = y + 224.0f;
     ds.x      = x;
@@ -730,9 +735,10 @@ static void EffFilmLineDrawFrame(const EFF_FILM_LINE *ln, u_char alp, int blend,
     sd.u1    = (float)row->u;
     sd.v1    = (float)row->v + ln->y;
     sd.u2    = (float)row->w;
-    sd.v2    = (float)row->h + ln->y;
     sd.w     = (float)row->w;
     sd.h     = (y1 - y0) + 32.0f;     // PC: 480 in the ROM
+    // Repeat the original strip at its original texel density.
+    sd.v2    = sd.v1 + ((float)row->h - (float)row->v) * (sd.h / 480.0f);
     sd.x     = 0.0f;
     sd.y     = 0.0f;
     sd.pri   = 0;
