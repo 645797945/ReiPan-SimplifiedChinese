@@ -10165,7 +10165,7 @@ static void EffParticleDrawDistort(EFF_PARTICLE *p)
     // the last arm's distinct jitter, and map the scene capture once.
     sceGsTex0 tex0;
     memcpy(&tex0, &pk[4], sizeof(tex0));
-    float xy[24], uv[24];
+    float xy[24], uv[24], ndc[12], depth[12];
     u_char rgba[48];
     for (int n = 0; n < 12; ++n)
     {
@@ -10173,11 +10173,18 @@ static void EffParticleDrawDistort(EFF_PARTICLE *p)
         const int point = arm == 5 ? 1 : arm;
         memcpy(xy + n * 2, screen[point], sizeof(screen[point]));
         memcpy(uv + n * 2, sample[arm], sizeof(sample[arm]));
+        // Mode 0 stores both GS Z and view W in 16ths. The particle TEST
+        // register selects GEQUAL even when the texture is a frame copy.
+        depth[n] = iv[point][3] / 16.0f;
+        if (!(depth[n] > 0.0f))
+            return;
+        const float gs_z = iv[point][2] / 16.0f;
+        ndc[n] = 1.0f - 2.0f * (gs_z - pCam->fZmin) / (pCam->fZmax - pCam->fZmin);
         for (int c = 0; c < 3; ++c)
             rgba[n * 4 + c] = (u_char)p->Col[c];
         rgba[n * 4 + 3] = arm == 0 ? (u_char)a : 0;
     }
-    ReiPan_RendererDrawTexturedTriangles2D(&tex0, xy, uv, rgba, nullptr, 12, 0, 1, 0);
+    ReiPan_RendererDrawTexturedTriangles2D(&tex0, xy, uv, rgba, ndc, 12, 0, 1, 1, depth);
 }
 
 // Tex -2: a streak. One Gouraud line (PRIM 0x49) from the particle back

@@ -806,7 +806,7 @@ void EffDrawFrameFillRect(int fbp, int psm, int x, int y, int w, int h,
 // screen at the end. The strips only keep the texture cache warm: together
 // they cover the sprite, so the host draws it once.
 // FF3 0x00182930.
-void EffDispSprD2Direct(DISP_SPRT2 *s)
+void EffDispSprD2Direct(DISP_SPRT2 *s, float rotationAspect)
 {
     u_int  matt  = s->att;
     float  mcrx  = s->crx - EFF_CX;
@@ -875,8 +875,9 @@ void EffDispSprD2Direct(DISP_SPRT2 *s)
         cc = Vu0Cosf(mrot);
         for (i = 0; i < 4; i++)
         {
-            x2[i] = x[i] * cc - y[i] * ss;
-            y2[i] = y[i] * cc + x[i] * ss;
+            // A frame copy is stretched after this transform. Rotate in scene units.
+            x2[i] = x[i] * cc - y[i] * ss / rotationAspect;
+            y2[i] = y[i] * cc + x[i] * ss * rotationAspect;
         }
         for (i = 0; i < 4; i++)
         {

@@ -451,6 +451,8 @@ static void SubBlurFan(float scw, float sch, float rot, float cx, float cy, int 
     (void)cx;
     (void)cy;
     (void)type;
+    float ex, ey;
+    ReiPan_RendererGetViewExtend(&ex, &ey);
     s = Vu0Sinf(r);
     c = Vu0Cosf(r);
     for (i = 0; i < BLUR_FAN_NUM - 1; i++)
@@ -459,8 +461,8 @@ static void SubBlurFan(float scw, float sch, float rot, float cx, float cy, int 
         float ys = (blur_fan[i].y - 224.0f) * sch;
         float va = (float)alp * blur_fan[i].rate;
 
-        blur_fan_xy[i][0] = (int)((xs * c - ys * s) + 2048.5f) << 4;
-        blur_fan_xy[i][1] = (int)(ys * c + xs * s + 2048.5f) << 4;
+        blur_fan_xy[i][0] = (int)((xs * c - ys * s * (ey / ex)) + 2048.5f) << 4;
+        blur_fan_xy[i][1] = (int)(ys * c + xs * s * (ex / ey) + 2048.5f) << 4;
         blur_fan_a[i] = (int)(va * (((float)ReiPan_Rand() / REIPAN_RAND_MAXF) * 0.51f + 0.49f));
     }
     blur_fan_xy[BLUR_FAN_NUM - 1][1] = blur_fan_xy[1][1];
@@ -597,7 +599,9 @@ void SubBlur(float scw, float sch, float rot, float cx, float cy, int type, u_ch
     ds.g    = col;
     ds.b    = col;
     ds.alp  = alp;
-    EffDispSprD2Direct(&ds);
+    float ex, ey;
+    ReiPan_RendererGetViewExtend(&ex, &ey);
+    EffDispSprD2Direct(&ds, src == 0 ? ex / ey : 1.0f);
 }
 
 // Kind 3. FF2 SetBlur; FF3 0x001771f8: the alpha is the record's uc8[3]
@@ -611,8 +615,16 @@ void SetBlur(EFFECT_CONT *ec)
         float  scl  = (float)ec->dat.ui32[2] / 1000.0f;
 
         if (type != 0 && type < 4)
-            SubBlur(scl, scl, (float)ec->dat.ui32[3] / 10.0f, ec->fw[0], ec->fw[1], type,
+        {
+            // Hit effects supply a world projection. Convert only their scale
+            // pivot to the frame copy's coordinates before the quad grows.
+            float ex, ey;
+            ReiPan_RendererGetViewExtend(&ex, &ey);
+            const float cx = 320.0f + (ec->fw[0] - 320.0f) / ex;
+            const float cy = 224.0f + (ec->fw[1] - 224.0f) / ey;
+            SubBlur(scl, scl, (float)ec->dat.ui32[3] / 10.0f, cx, cy, type,
                     ec->dat.uc8[3], 0);
+        }
         else if (type == 4)
             SubBlurFan(scl, scl, (float)ec->dat.ui32[3] / 10.0f, ec->fw[0], ec->fw[1], 4,
                        ec->dat.uc8[3]);
@@ -2179,12 +2191,13 @@ static void SubDither4Disp(DISP_SPRT2 *ds, u_char alp)
     EffDispSprD2Direct(ds);
 }
 
-// FF3 builds each (u1, u2) and (v1, v2) pair of SubDither4 as one word,
-// hi << 16 | lo, and stores its halves: a negative lo (cy starts at
-// -9908638) spills its sign bits into the second coordinate.
-static u_short Dither4PairHi(int lo, int hi)
+// The ROM packs both endpoints into one word. Its large negative scroll
+// sign-extends into the other half. Keep the scroll state, but anchor the
+// host UVs in one repeat of the 128-texel sheet before adding the span.
+static int Dither4Origin(float scroll)
 {
-    return (u_short)((((u_int)hi << 16) | (u_int)lo) >> 16);
+    const float phase = fmodf(scroll, 128.0f);
+    return (int)((phase < 0.0f ? phase + 128.0f : phase) * 16.0f);
 }
 
 // Types 8 and up (FF3-only, FF2 had a different SubDither4): SubDither3's
@@ -2256,28 +2269,22 @@ void SubDither4(float alp, float spd, u_char alpmx, u_char colmx)
     ds.clmp = 0;
 
     ReiPan_RendererFilmGrainBegin(alpmx, colmx);    // PC
-    u = (int)(dither4_cx * 16.0f);
-    v = (int)(dither4_cy * 16.0f);
+    u = Dither4Origin(dither4_cx);
+    v = Dither4Origin(dither4_cy);
     ds.u1 = (u_short)u;
     ds.v1 = (u_short)v;
-    ds.u2 = Dither4PairHi(u, (int)((dither4_cx + uspan) * 16.0f));
-    ds.v2 = Dither4PairHi(v, (int)((dither4_cy + vspan) * 16.0f));
+    ds.u2 = (u_short)(u + (int)(uspan * 16.0f));
+    ds.v2 = (u_short)(v + (int)(vspan * 16.0f));
     SubDither4Disp(&ds, (u_char)(int)((Vu0Sinf((dither4_cnf * 3.1415927f) / 180.0f) + 1.0f) * alp));
 
-    u = (int)((dither4_cx + 64.0f) * 16.0f);
-    v = (int)(dither4_cy * 16.0f);
-    ds.u1 = (u_short)u;
-    ds.v1 = (u_short)v;
-    ds.u2 = Dither4PairHi(u, (int)((dither4_cx + uspan + 64.0f) * 16.0f));
-    ds.v2 = Dither4PairHi(v, (int)((dither4_cy + vspan) * 16.0f));
+    ds.u1 += 64 * 16;
+    ds.u2 += 64 * 16;
     SubDither4Disp(&ds, (u_char)(int)((Vu0Sinf(((dither4_cnf + 120.0f) * 3.1415927f) / 180.0f) + 1.0f) * alp));
 
-    u = (int)(dither4_cx * 16.0f);
-    v = (int)((dither4_cy + 64.0f) * 16.0f);
-    ds.u1 = (u_short)u;
-    ds.v1 = (u_short)v;
-    ds.u2 = Dither4PairHi(u, (int)((dither4_cx + uspan) * 16.0f));
-    ds.v2 = Dither4PairHi(v, (int)((dither4_cy + vspan + 64.0f) * 16.0f));
+    ds.u1 -= 64 * 16;
+    ds.u2 -= 64 * 16;
+    ds.v1 += 64 * 16;
+    ds.v2 += 64 * 16;
     SubDither4Disp(&ds, (u_char)(int)((Vu0Sinf(((dither4_cnf + 240.0f) * 3.1415927f) / 180.0f) + 1.0f) * alp));
     ReiPan_RendererFilmGrainEnd();      // PC
 

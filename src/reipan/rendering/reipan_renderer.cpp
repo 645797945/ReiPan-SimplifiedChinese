@@ -17019,9 +17019,10 @@ void ReiPan_RendererDrawTexturedTriangles2D(const sceGsTex0 *tex0,
      * of the growth or UV contraction below applies to it. */
     const bool image_space =
         slot_index >= 0 && g_capture_slots[(size_t)slot_index].image_space;
-    const bool fixed_uv_scene = view_depth != nullptr;
+    // Heat haze has per-vertex depth but still samples the extended capture.
+    const bool fixed_uv_scene = view_depth != nullptr && slot_index < 0;
     float z_scale, z_offset;
-    const bool reversed = fixed_uv_scene && ReversedDepthRow(&z_scale, &z_offset);
+    const bool reversed = view_depth != nullptr && ReversedDepthRow(&z_scale, &z_offset);
     if (slot_index >= 0)
     {
         const CaptureSlot &slot = g_capture_slots[(size_t)slot_index];

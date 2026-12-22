@@ -759,8 +759,9 @@ void ReiPan_RendererSet2dAlphaTest(int enable);
  * depth_test is the draw env's ZTST: non-zero for GEQUAL, zero for ALWAYS.  A
  * NULL ndc_z with depth_test set would put the whole mesh at mid-depth, so the
  * pair travels together. A non-null view_depth supplies the camera-space
- * depth of each vertex for projected fixed-UV scene geometry. It preserves
- * affine UV interpolation and uses the live GS alpha test and repeat mode. */
+ * depth of each projected vertex. Ordinary particle textures then use fixed
+ * UVs, the GS alpha test and repeat mode. Frame copies keep projected UVs
+ * and clamp to the captured window independently of depth testing. */
 void ReiPan_RendererDrawTexturedTriangles2D(const sceGsTex0 *tex0,
                                             const float *xy,
                                             const float *uv,

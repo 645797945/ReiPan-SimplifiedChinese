@@ -171,7 +171,7 @@ void EffResetDrawFrame(void);                                              // FF
 void EffDrawFrameFillRect(int fbp, int psm, int x, int y, int w, int h,
                           u_char r, u_char g, u_char b, u_char a);         // FF3 0x00182828
 // DispSprD2 sent as DIRECT 64-pixel column strips (SCISSOR_1 per strip).
-void EffDispSprD2Direct(DISP_SPRT2 *s);                                    // FF3 0x00182930
+void EffDispSprD2Direct(DISP_SPRT2 *s, float rotationAspect = 1.0f);      // FF3 0x00182930
 // Halves a 32-bit picture's width in place: every second pixel, or with
 // blend the average of each pair.
 void EffImageHalf32(u_int *image, u_int width, u_int height, int blend);   // FF3 0x00183198

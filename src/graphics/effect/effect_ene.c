@@ -3556,10 +3556,15 @@ static void EneAuraDrawLayers(ENE_AURA_DAT *fx, float *xoff, float *yoff, u_char
             float xy[8];
             float uv[8] = { 0.5f, 0.5f, 639.5f, 0.5f, 0.5f, 447.5f, 639.5f, 447.5f };
 
-            xy[0] = xoff[i];          xy[1] = yoff[i];
-            xy[2] = xoff[i] + 640.0f; xy[3] = yoff[i];
-            xy[4] = xoff[i];          xy[5] = yoff[i] + 448.0f;
-            xy[6] = xoff[i] + 640.0f; xy[7] = yoff[i] + 448.0f;
+            // The capture grows to the window, but the wobble is in scene pixels.
+            float ex, ey;
+            ReiPan_RendererGetViewExtend(&ex, &ey);
+            const float dx = xoff[i] / ex;
+            const float dy = yoff[i] / ey;
+            xy[0] = dx;          xy[1] = dy;
+            xy[2] = dx + 640.0f; xy[3] = dy;
+            xy[4] = dx;          xy[5] = dy + 448.0f;
+            xy[6] = dx + 640.0f; xy[7] = dy + 448.0f;
             ReiPan_RendererDrawTexturedQuad((const sceGsTex0 *)&tex0, (const sceGsTex1 *)&tex1,
                                             xy, uv, (u_char)l->gray, (u_char)l->gray,
                                             (u_char)l->gray, (u_char)(int)(fa * l->alpha));
