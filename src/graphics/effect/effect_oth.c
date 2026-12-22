@@ -601,7 +601,7 @@ void SubBlur(float scw, float sch, float rot, float cx, float cy, int type, u_ch
     ds.alp  = alp;
     float ex, ey;
     ReiPan_RendererGetViewExtend(&ex, &ey);
-    EffDispSprD2Direct(&ds, src == 0 ? ex / ey : 1.0f);
+    EffDispSprD2Direct(&ds, ex / ey);
 }
 
 // Kind 3. FF2 SetBlur; FF3 0x001771f8: the alpha is the record's uc8[3]
