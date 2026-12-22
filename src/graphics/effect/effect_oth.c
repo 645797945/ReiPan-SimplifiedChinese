@@ -761,10 +761,15 @@ void SubFocus(float u1, float v1, float u2, float v2, float w, float h, float x,
         ds.alp = 40;
     ds.z = 0xfff00;
 
-    x0 = (-0.5f - hw) + x;
-    y0 = (-0.5f - hw) + y;
-    x1 = (hw + -0.5f) + x;
-    y1 = (hw + -0.5f) + y;
+    // Keep the four taps equally spaced in scene pixels. Photo subrects
+    // use their own coordinates and do not cover the extended scene.
+    float ex = 1.0f, ey = 1.0f;
+    if (w == 640.0f && h == 448.0f)
+        ReiPan_RendererGetViewExtend(&ex, &ey);
+    x0 = (-0.5f - hw / ex) + x;
+    y0 = (-0.5f - hw / ey) + y;
+    x1 = (hw / ex - 0.5f) + x;
+    y1 = (hw / ey - 0.5f) + y;
 
     ds.x = x0;
     ds.y = y0;
