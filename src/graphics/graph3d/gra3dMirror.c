@@ -616,26 +616,20 @@ static void gra3dDrawMirrorView(GRA3DCAMERA *pCam, int (*pfnDraw)(void))
 // FF3 0x001df1c8.
 static void PadScreenRect(void)
 {
-    s_iScreenRectMaxX += 16;
-    if (s_iScreenRectMaxX / 16 - MIRROR_SCREEN_X0 >= MIRROR_SCREEN_W)
-    {
-        s_iScreenRectMaxX = 0x93f0;
-    }
-    s_iScreenRectMinX -= 16;
-    if (s_iScreenRectMinX / 16 - MIRROR_SCREEN_X0 < 0)
-    {
-        s_iScreenRectMinX = MIRROR_SCREEN_X0 << 4;
-    }
-    s_iScreenRectMaxY += 16;
-    if (s_iScreenRectMaxY / 16 - MIRROR_SCREEN_Y0 >= MIRROR_SCREEN_H)
-    {
-        s_iScreenRectMaxY = 0x8df0;
-    }
-    s_iScreenRectMinY -= 16;
-    if (s_iScreenRectMinY / 16 - MIRROR_SCREEN_Y0 < 0)
-    {
-        s_iScreenRectMinY = MIRROR_SCREEN_Y0 << 4;
-    }
+    // matWorldScreen produces unextended GS coordinates. Both the mirror
+    // mesh and its depth clear consume a scissor in output frame pixels.
+    float ex, ey;
+    ReiPan_RendererGetViewExtend(&ex, &ey);
+    const auto fit = [](int &lo, int &hi, float extend, int start, int size) {
+        const int first = start << 4;
+        const int last = (start + size - 1) << 4;
+        // BuildScissorRect treats a one-pixel box as a disabled scissor.
+        // Keep a sliver at either edge bounded even after quantization.
+        lo = std::clamp(0x8000 + (int)floorf((lo - 0x8000) / extend) - 16, first, last - 16);
+        hi = std::clamp(0x8000 + (int)floorf((hi - 0x8000) / extend) + 16, first + 16, last);
+    };
+    fit(s_iScreenRectMinX, s_iScreenRectMaxX, ex, MIRROR_SCREEN_X0, MIRROR_SCREEN_W);
+    fit(s_iScreenRectMinY, s_iScreenRectMaxY, ey, MIRROR_SCREEN_Y0, MIRROR_SCREEN_H);
 }
 
 // The block named by block 0's SGDPU_MIRROR_BLOCK unit, 0 when it has none.
@@ -668,8 +662,8 @@ int gra3dCalcMeshScreenRect(SGDPROCUNITHEADER *pPUHead)
     u_int                *prim;
 
     s_fMirrorMaxZ     = 0.0f;
-    s_iScreenRectMinY = 0xa800;
-    s_iScreenRectMinX = 0xa800;
+    s_iScreenRectMinY = 0xffff;
+    s_iScreenRectMinX = 0xffff;
     s_fMirrorMinZ     = 65535.0f;                               // sdata 0x370c44
     s_iScreenRectMaxX = 0;
     s_iScreenRectMaxY = 0;

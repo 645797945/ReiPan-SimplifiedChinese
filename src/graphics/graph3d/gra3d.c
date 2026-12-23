@@ -156,8 +156,8 @@ static const GRA3DCAMERA s_CameraDefault =
     0.7683707f,         // fFov (0x3f44b3f1)
     0.5f,               // fNearZ
     3050.0f,            // fFarZ
-    1.0f,               // fAspectX
-    1.0f,               // fAspectY -- the PC render target uses square pixels
+    0.875f,             // fAspectX -- square pixels, match the disc's vertical scale
+    0.875f,             // fAspectY -- NTSC 7/8
     2048.0f,            // fCenterX
     2048.0f,            // fCenterY
     0.5f,               // fZmin
@@ -995,6 +995,23 @@ static void _StabilizeCamera(GRA3DCAMERA *pCam, int bFixup)
     g3dMatrixSetTarget(pCam->matCoord, pCam->vTarget, bFixup);
 }
 
+// A 4:3 view spans 480 units in the renderer's 640x448 coordinate space.
+// Keep the occupied fraction of the frame fixed from 4:3 outwards. Narrower
+// views keep the 4:3 width and expose more above and below. The 2D layout and
+// the capture UV mapping still need the original, unmodified view bounds.
+float gra3dProjectionHeightScale(void)
+{
+    float extendY;
+    ReiPan_RendererGetViewExtend(nullptr, &extendY);
+    return fminf(extendY, 480.0f / 448.0f);
+}
+
+static float CameraScreenDistance(const GRA3DCAMERA *cam)
+{
+    const float scale = cam->type == PT_PERSPECTIVE ? gra3dProjectionHeightScale() : 1.0f;
+    return (224.0f * scale) / tanf(cam->fFov * 0.5f);
+}
+
 // world -> screen for pCam into mat (stabilises pCam and refreshes its
 // world -> view on the way).
 // FF3 0x001db678; from MioPan gra3d.c (FF3 keeps world -> view in the camera).
@@ -1005,7 +1022,7 @@ void gra3dCalcWorldScreenMatrix(float (*mat)[4], GRA3DCAMERA *pCam, int bFixup)
 
     _StabilizeCamera(pCam, bFixup);
 
-    fScrZ = 224.0f / tanf(pCam->fFov * 0.5f);               // sdata 0x370b50, 0x370b4c
+    fScrZ = CameraScreenDistance(pCam);               // sdata 0x370b50, 0x370b4c
 
     sceVu0CameraMatrix(pCam->matWorldView, pCam->matCoord[3], pCam->matCoord[2], pCam->matCoord[1]);
 
@@ -1021,7 +1038,7 @@ void gra3dCalcWorldScreenMatrix(float (*mat)[4], GRA3DCAMERA *pCam, int bFixup)
 // transforms of the core.
 // PC (MioPan gra3d.c): the clip volumes grow by however much wider (taller)
 // the window is than the PS2's 640x448 frame, so a wide window shows more
-// instead of stretching (both factors are 1 at 4:3), and the camera goes to the
+// instead of stretching (both factors are 1 at 640:448), and the camera goes to the
 // host renderer (ReiPan_Graph3dApplyCamera: world->view and matViewClipObject).
 // FF3 0x001db760; from MioPan gra3d.c (FF3: bStabilize, world -> view kept in
 // the camera).
@@ -1041,7 +1058,7 @@ void gra3dApplyCamera(GRA3DCAMERA *pCam, int bFixup, int bStabilize)
         _StabilizeCamera(pCam, bFixup);
     }
 
-    fScrZ = 224.0f / tanf(pCam->fFov * 0.5f);               // sdata 0x370b54, 0x370b58
+    fScrZ = CameraScreenDistance(pCam);               // sdata 0x370b54, 0x370b58
 
     sceVu0CameraMatrix(pCam->matWorldView, pCam->matCoord[3], pCam->matCoord[2], pCam->matCoord[1]);
 

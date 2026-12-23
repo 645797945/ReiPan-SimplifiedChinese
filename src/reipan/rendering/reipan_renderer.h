@@ -11,7 +11,7 @@ void ReiPan_RendererBeginFrame(void);
 void ReiPan_RendererEndFrame(void);
 
 /* How much wider/taller the output window is than the original 640x448 frame,
- * in original-frame units: 1.0 on a 4:3 output, about 1.21 on 16:9.  Only one
+ * in original-frame units: 1.0 at 640:448, X = 1.2444 on 16:9.  Only one
  * of the two is ever above 1.  The 3D projection widens by these so the extra
  * area shows more world rather than black bars; 2D overlays are shrunk by the
  * reciprocal and stay centred at their original proportions.  Sampled once per
@@ -19,7 +19,7 @@ void ReiPan_RendererEndFrame(void);
 void ReiPan_RendererGetViewExtend(float *ext_x, float *ext_y);
 
 /* The same thing as a screen rect in 640x448 units: exactly (0,0)-(640,448) on
- * a 4:3 output, about (-66,0)-(706,448) on 16:9.  Full-screen backdrops that
+ * a 640:448 output, (0,-16)-(640,464) on 4:3.  Full-screen backdrops that
  * must reach the window edge (MapSky's fog band and horizon strip) build their
  * geometry against this instead of the fixed frame. */
 void ReiPan_RendererGetViewBounds(float *x0, float *y0, float *x1, float *y1);
@@ -235,13 +235,12 @@ bool ReiPan_RendererSetWindowedSize(int width, int height);
  *   ORIGINAL  640:448, the PS2 frame itself.  Both extends are 1.0, so this is
  *             the only setting that shows precisely the field of view the game
  *             was composed for, with no widescreen extension at all.
- *   CUSTOM    the ratio passed to Set, clamped to 0.5 .. 5.0.
+ *   CUSTOM    the ratio passed to Set, clamped to 0.5 .. 48:9.
  *
  * Note ORIGINAL is 640:448 (~1.43), not 4:3.  The PC render target uses square
- * pixels, and the camera's vertical FOV stays fixed while output aspect
- * expansion is handled by the g_view_extend_x/y projection and present paths.
- * Selecting 4_3 composes that fixed-pixel frame for a 4:3 window instead of
- * changing the camera field of view. */
+ * pixels. Perspective views keep the disc's vertical framing from 4:3
+ * upwards and extend vertically below 4:3. */
+#define REIPAN_MAX_CUSTOM_ASPECT (48.0f / 9.0f)
 enum
 {
     REIPAN_ASPECT_AUTO = 0,
@@ -760,8 +759,9 @@ void ReiPan_RendererSet2dAlphaTest(int enable);
  * depth_test is the draw env's ZTST: non-zero for GEQUAL, zero for ALWAYS.  A
  * NULL ndc_z with depth_test set would put the whole mesh at mid-depth, so the
  * pair travels together. A non-null view_depth supplies the camera-space
- * depth of each vertex for projected fixed-UV scene geometry. It preserves
- * affine UV interpolation and uses the live GS alpha test and repeat mode. */
+ * depth of each projected vertex. Ordinary particle textures then use fixed
+ * UVs, the GS alpha test and repeat mode. Frame copies keep projected UVs
+ * and clamp to the captured window independently of depth testing. */
 void ReiPan_RendererDrawTexturedTriangles2D(const sceGsTex0 *tex0,
                                             const float *xy,
                                             const float *uv,

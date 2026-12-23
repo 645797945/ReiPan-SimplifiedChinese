@@ -21,6 +21,7 @@
 #include "common/cpp_heap.h"                    // operator_new, operator_delete
 #include "common/heapctrl.h"                    // heapCtrlMalloc, heapCtrlFree
 #include "common/vu0math.h"                     // NormalizeAngle
+#include "graphics/effect/effect_sub.h"
 #include "graphics/effect/effect.h"             // eff_wrk
 #include "graphics/graph3d/gra3d.h"             // gra3dGetCamera, GRA3DCAMERA
 #include "graphics/graph3d/gra3dMisc.h"         // gra3dSetSpecialLight, gra3dUpdateSpecialLight
@@ -196,9 +197,7 @@ static void CineScreenDrawGrid(float u0, float v0, float uw, float vh,
             clip = 0;
             for (k = 0; k < 4; k++)
             {
-                if (iv[k][0] < 0x4000 || iv[k][0] > 0xc000)
-                    clip = 1;
-                if (iv[k][1] < 0x4000 || iv[k][1] > 0xc000)
+                if (EffOutsideGuardBand(iv[k][0], iv[k][1]))
                     clip = 1;
                 if (iv[k][2] < 1 || iv[k][2] > 0xffffff)
                     clip = 1;

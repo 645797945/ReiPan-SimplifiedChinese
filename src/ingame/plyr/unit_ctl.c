@@ -26,6 +26,7 @@
 #include "ingame/story_menu.h"              // IsLockTblOn
 #include "main/gphase.h"
 #include "outgame/option.h"                 // GetOptionWrk
+#include "reipan/rendering/reipan_renderer.h"
 #include "reipan/reipan_config.h"            // viewfinder film layout
 #include "sdk/libvu0.h"                     // sceVu0SubVector
 #include "system/b2d/B2dCtl.h"              // B2D_HOOK_ARGS
@@ -190,8 +191,10 @@ int IsPosInView(float *pos)
     WorldToScreenPos(pos, &sx, &sy);
     if (OutSightChk(pos, gra3dcamGetPosition(), rot, UNIT_CTL_PI, 300.0f) != 0)  /* sdata 0x37277c, 0x372780 */
         return 0;
-    // Written as the ROM branches: a NaN coordinate is off screen.
-    if (!(0.0f <= sx) || !(sx <= 640.0f) || !(0.0f <= sy) || !(sy <= 448.0f))   /* sdata 0x372784, 0x372788 */
+    // WorldToScreenPos returns logical coordinates, including the extended edges.
+    float x0, y0, x1, y1;
+    ReiPan_RendererGetViewBounds(&x0, &y0, &x1, &y1);
+    if (!(x0 <= sx && sx <= x1 && y0 <= sy && sy <= y1))
         return 0;
     return 1;
 }

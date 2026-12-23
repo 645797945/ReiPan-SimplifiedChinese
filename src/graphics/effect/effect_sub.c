@@ -70,6 +70,20 @@
 #define EFF_CX      320.0f
 #define EFF_CY      224.0f
 
+// The original +/-1024 guard band falls inside a 48:9 view. Keep its
+// fast path and allow a margin for sprites straddling an extended edge.
+bool EffOutsideGuardBand(int x, int y)
+{
+    if ((u_int)x - 0x4000u <= 0x8000u && (u_int)y - 0x4000u <= 0x8000u)
+        return false;
+    if ((u_int)x > 0xffffu || (u_int)y > 0xffffu)
+        return true;
+    float ex, ey;
+    ReiPan_RendererGetViewExtend(&ex, &ey);
+    return fabsf(x / 16.0f - EFF_GS_ORG) > fmaxf(1024.0f, EFF_CX * ex + 128.0f) ||
+           fabsf(y / 16.0f - EFF_GS_ORG) > fmaxf(1024.0f, EFF_CY * ey + 128.0f);
+}
+
 // VFTOI4: float to 12.4 fixed point, truncated.
 static inline u_int EffFtoi4(float f) { return (u_int)(int)(f * 16.0f); }
 
@@ -530,9 +544,7 @@ void SetEffSQTex(int n, float *pos, int tp, float w, float h,
 
     for (i = 0; i < 4; i++)
     {
-        if ((u_int)(xx[i] - 0x4000) > 0x8000)
-            return;
-        if ((u_int)(yy[i] - 0x4000) > 0x8000)
+        if (EffOutsideGuardBand(xx[i], yy[i]))
             return;
     }
     z = (int)(pos[2] * 16.0f);
@@ -620,7 +632,7 @@ void Set3DPosTexureSub(float w, float h, sceVu0FMATRIX mat, u_long *regs, SPRT_D
 
     for (i = 0; i < 4; i++)
     {
-        if ((u_int)(ivec[i][0] - 0x4000) > 0x8000 || (u_int)(ivec[i][1] - 0x4000) > 0x8000
+        if (EffOutsideGuardBand(ivec[i][0], ivec[i][1])
             || (u_int)(ivec[i][2] - 1) > 0xfffffe)
             return;
         tq[i] = 1.0f / (float)ivec[i][3];
@@ -794,7 +806,7 @@ void EffDrawFrameFillRect(int fbp, int psm, int x, int y, int w, int h,
 // screen at the end. The strips only keep the texture cache warm: together
 // they cover the sprite, so the host draws it once.
 // FF3 0x00182930.
-void EffDispSprD2Direct(DISP_SPRT2 *s)
+void EffDispSprD2Direct(DISP_SPRT2 *s, float rotationAspect)
 {
     u_int  matt  = s->att;
     float  mcrx  = s->crx - EFF_CX;
@@ -863,8 +875,9 @@ void EffDispSprD2Direct(DISP_SPRT2 *s)
         cc = Vu0Cosf(mrot);
         for (i = 0; i < 4; i++)
         {
-            x2[i] = x[i] * cc - y[i] * ss;
-            y2[i] = y[i] * cc + x[i] * ss;
+            // A frame copy is stretched after this transform. Rotate in scene units.
+            x2[i] = x[i] * cc - y[i] * ss / rotationAspect;
+            y2[i] = y[i] * cc + x[i] * ss * rotationAspect;
         }
         for (i = 0; i < 4; i++)
         {
@@ -1407,12 +1420,16 @@ void CheckPointDepth(PP_JUDGE *ppj, int probe_slot)
     sceVu0IVECTOR iv;
     int           clip, i;
 
+    // matWorldScreen uses GS coordinates. Test the same visible area as
+    // the extended clip matrix used by the host depth probe.
+    float x0, y0, x1, y1;
+    ReiPan_RendererGetViewBounds(&x0, &y0, &x1, &y1);
     for (i = 0; i < ppj->num; i++)
     {
         EffProjectPoint(iv, cam, ppj->p[i]);
-        clip  = (u_int)(iv[0] - 0x6c00) > 0x2800;
-        clip += (u_int)(iv[1] - 0x7200) > 0x1c00;
-        clip += (u_int)(iv[2] - 0xff) > 0xfff00;
+        const float x = iv[0] / 16.0f - (EFF_GS_ORG - EFF_CX);
+        const float y = iv[1] / 16.0f - (EFF_GS_ORG - EFF_CY);
+        clip = x < x0 || x > x1 || y < y0 || y > y1 || (u_int)(iv[2] - 0xff) > 0xfff00;
         if (clip == 0)
         {
             const int occluded = ReiPan_RendererQueryPointOccluded(probe_slot + i, ppj->p[i]);
@@ -1548,7 +1565,7 @@ int EffSpriteSub(SPRT_DAT *sprt, sceVu0FMATRIX slm, sceVu0FVECTOR *v,
     for (i = 0; i < 4; i++)
     {
         sceVu0RotTransPers(iv[i], slm, v[i], 0);
-        if ((u_int)(iv[i][0] - 0x4000) > 0x8000 || (u_int)(iv[i][1] - 0x4000) > 0x8000
+        if (EffOutsideGuardBand(iv[i][0], iv[i][1])
             || (u_int)(iv[i][2] - 1) > 0xfffffe)
             return 0;
     }
@@ -1608,7 +1625,7 @@ void EffMatTexQuad(u_long tex0, sceVu0FMATRIX m, sceVu0FVECTOR *v, int *uv, int 
     for (i = 0; i < 4; i++)
     {
         sceVu0RotTransPers(iv[i], slm, v[i], 0);
-        if ((u_int)(iv[i][0] - 0x4000) > 0x8000 || (u_int)(iv[i][1] - 0x4000) > 0x8000
+        if (EffOutsideGuardBand(iv[i][0], iv[i][1])
             || (u_int)(iv[i][2] - 1) > 0xfffffe)
             return;
     }
