@@ -1095,7 +1095,7 @@
     {"Right stick or mouse looks; R3 centres it.", "右摇杆或鼠标转动视角，按 R3 回正。"},
     {"First-person field of view", "第一人称视野"},
     {"Vertical, in degrees. The Camera Obscura's is about 48.", "设置垂直视野角度。射影机的视野约为 48 度。"},
-    {"Fixed: the game's own camera angles. Over the shoulder: a camera behind and beside her that the right stick turns and R3 puts back behind her; the left stick walks the way it is pushed, as the camera sees it. First person: her own eyes, with the left stick stepping relative to the view and R3 levelling it.", "「固定」使用原版视角。「越肩」可用右摇杆转动镜头，按 R3 回正，左摇杆按当前视角移动。「第一人称」从角色双眼观察，左摇杆按视角方向移动，按 R3 回正视角。"},
+    {"The game's own angles, a camera behind her, or her own eyes. The right stick or mouse looks and R3 centres the view.", "固定镜头、越肩镜头或第一人称镜头。可用右摇杆或鼠标转动视角，按 R3 回正。"},
     {"Press a key or click...", "请按下键盘按键或点击鼠标…"},
     {"Keyboard / mouse", "键盘 / 鼠标"},
     {"Left click", "鼠标左键"},

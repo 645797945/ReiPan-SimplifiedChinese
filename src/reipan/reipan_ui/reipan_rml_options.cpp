@@ -2532,13 +2532,8 @@ Page CameraPage()
 
     rows.push_back(Choice(
         "Camera view",
-        Fixed("Fixed: the game's own camera angles. Over the shoulder: a "
-              "camera behind and beside her that the right stick turns and R3 "
-              "puts back behind her; the left stick walks the way it is "
-              "pushed, as the camera sees it. First person: her own eyes, with "
-              "the left stick stepping relative to the view and R3 levelling "
-              "it; events, the Camera Obscura and ladders keep their own "
-              "cameras."),
+        Fixed("The game's own angles, a camera behind her, or her own eyes. "
+              "The right stick or mouse looks and R3 centres the view."),
         {"Fixed", "Over the shoulder", "First person"},
         [] { return FirstPersonOn() ? 2 : CameraOn() ? 1 : 0; },
         [](int value) {
