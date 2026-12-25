@@ -12,6 +12,7 @@
  * ======================================================================== */
 #include "ingame/story_door.h"
 #include "common/reipan_stub.h"
+#include "reipan/reipan_ui/reipan_rml_minimap.h" // PC: ReiPan_RmlMinimapShow
 
 #include <string.h>                                     // memcpy
 
@@ -1044,6 +1045,7 @@ int one_Story_Door_Open(void)
 {
     int ret = map_door_step();
 
+    ReiPan_RmlMinimapShow();            // PC: as in play
     if (map_door_step == nullptr)
     {
         map_door_phase = 0;

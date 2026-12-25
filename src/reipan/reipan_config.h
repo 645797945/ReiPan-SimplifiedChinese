@@ -293,6 +293,7 @@ typedef struct ReiPan_Config
     int finder_dpad_mode;    /* ReiPan_FinderDpadMode, [input] */
     int left_stick_deadzone;  /* Physical stick radius in percent, [input] */
     int right_stick_deadzone;
+    int minimap;             /* the rooms round the player, in play, [game] */
 } ReiPan_Config;
 
 #define REIPAN_STICK_DEADZONE_MAX 50

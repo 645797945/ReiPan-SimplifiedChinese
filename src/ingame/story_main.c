@@ -31,6 +31,7 @@
 #include "ingame/plyr/player.h"                         // PlyrClear234
 #include "ingame/story_door.h"                          // MapAreaNoGet
 #include "main/gphase.h"                                // GetGPhaseCtrl, GPHASE_CTRL::SetNext
+#include "reipan/reipan_ui/reipan_rml_minimap.h"         // PC: ReiPan_RmlMinimapShow
 #include "outgame/title_menu.h"                         // TitleMovieFlagClear
 #include "system/eeiop/cd_file_dat.h"                   // MISSION_LOAD_PHF, LOADING_PHF
 #include "system/os/system.h"                           // GetSysWrk, SYS_WRK::GetLanguage
@@ -260,6 +261,7 @@ int one_Story_Normal(void)
 {
     int ret = IngameMain(0);
     IngameDrawSub(0);
+    ReiPan_RmlMinimapShow();            // PC: the minimap over play
     return ret;
 }
 

@@ -13,6 +13,9 @@
  *      start block's offset and one lookup.  (The block offset and the page
  *      base only ever add to the table's value.)
  *    - A texel is stored whole where the address mask keeps it inside VRAM.
+ *    - On x86-64 the four formats that make up nearly all of the traffic are
+ *      written a column at a time: the 64 bytes one GS column spans, 8x2
+ *      texels in the 32-bit layout and 16x4 in PSMT8 (GsUploadColumns()).
  *    - A large transfer is split into bands of 16 rows, on 16-row boundaries,
  *      written by a few worker threads at once.  No two texels of different
  *      bands share a byte: a 4-bit texel's byte partner is always in its own
@@ -93,9 +96,170 @@ inline int GsCt32RowBase(int dbp, int dbw, int y)
     return (((dbp >> 5) + (y >> 5) * dbw) << 11) + ((dbp & 0x1f) << 6);
 }
 
+#if defined(__x86_64__) || defined(_M_X64)
+/*
+ * Whether rows y0..y1 can be written in whole columns: they start and end on
+ * column edges, and no two texels share an address.  The last is what lets the
+ * order change, and holds while the transfer is no wider than its buffer and
+ * does not run off the top of VRAM: within a page the swizzle is one to one,
+ * and the start block moves every page by the same amount.
+ */
+bool GsColumnsFit(const GsUploadJob &j, int y0, int y1)
+{
+    const bool t8 = j.kind == kGsUpload8;
+    const int col_w = t8 ? 16 : 8;
+    const int col_h = t8 ? 4 : 2;
+    const int page_w = t8 ? 128 : 64;
+    const int page_h = t8 ? 64 : 32;
+    const int pages_wide = t8 ? j.dbw >> 1 : j.dbw;
+    if (j.dbp < 0 || j.dsax < 0 || j.dsay < 0 || pages_wide <= 0 ||
+        ((j.dsax | j.rrw) & (col_w - 1)) != 0 ||
+        ((y0 | y1) & (col_h - 1)) != 0)
+    {
+        return false;
+    }
+    const int x_last = j.dsax + j.rrw - 1;
+    const int y_last = j.dsay + j.rrh - 1;
+    if (x_last >= pages_wide * page_w)
+    {
+        return false;
+    }
+    const long long last_page =
+        (long long)(j.dbp >> 5) + (long long)(y_last / page_h) * pages_wide +
+        x_last / page_w + ((j.dbp & 0x1f) != 0 ? 1 : 0);
+    return last_page < (long long)(std::min(j.size, (size_t)0x400000) / 8192);
+}
+
+/* 8x2 texels, one byte each in the order of the column's words, into the top
+ * byte of those words under `keep`. */
+inline void GsStoreHighBytes(unsigned char *column, __m128i texels, __m128i keep)
+{
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i lo = _mm_unpacklo_epi8(zero, texels);
+    const __m128i hi = _mm_unpackhi_epi8(zero, texels);
+    const __m128i words[4] = {
+        _mm_unpacklo_epi16(zero, lo), _mm_unpackhi_epi16(zero, lo),
+        _mm_unpacklo_epi16(zero, hi), _mm_unpackhi_epi16(zero, hi)};
+    for (int i = 0; i < 4; i++)
+    {
+        __m128i *d = (__m128i *)(column + i * 16);
+        _mm_storeu_si128(
+            d, _mm_or_si128(_mm_and_si128(_mm_loadu_si128(d), keep), words[i]));
+    }
+}
+
+/* GsUploadRows() for the formats and shapes this covers; false, with nothing
+ * written, for the rest. */
+bool GsUploadColumns(const GsUploadJob &j, int y0, int y1)
+{
+    if ((j.kind != kGsUpload8 && j.kind != kGsUpload8H &&
+         j.kind != kGsUpload4HL && j.kind != kGsUpload4HH) ||
+        !GsColumnsFit(j, y0, y1))
+    {
+        return false;
+    }
+
+    const GsSwizzleTables &t = GsSwizzle();
+    const int x1 = j.dsax + j.rrw;
+
+    if (j.kind == kGsUpload8)
+    {
+        const size_t stride = (size_t)j.rrw;
+        for (int y = y0; y < y1; y += 4)
+        {
+            const int base = (((j.dbp >> 5) + (y >> 6) * (j.dbw >> 1)) << 13) +
+                             ((j.dbp & 0x1f) << 8);
+            const int *row = t.t8[y & 63];
+            const uint8_t *in = j.in + (size_t)(y - j.dsay) * stride;
+            /* Every other column has the first pair of rows, not the second,
+             * with its groups of four texels swapped. */
+            const bool odd = (y & 4) != 0;
+            for (int x = j.dsax; x < x1; x += 16, in += 16)
+            {
+                __m128i r[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    r[i] = _mm_loadu_si128((const __m128i *)(in + (size_t)i * stride));
+                    if ((i >= 2) != odd)
+                    {
+                        r[i] = _mm_shuffle_epi32(r[i], _MM_SHUFFLE(2, 3, 0, 1));
+                    }
+                    r[i] = _mm_unpacklo_epi8(r[i], _mm_srli_si128(r[i], 8));
+                }
+                const __m128i a0 = _mm_unpacklo_epi8(r[0], r[2]);
+                const __m128i a1 = _mm_unpackhi_epi8(r[0], r[2]);
+                const __m128i b0 = _mm_unpacklo_epi8(r[1], r[3]);
+                const __m128i b1 = _mm_unpackhi_epi8(r[1], r[3]);
+                /* The swap can put the column's lowest byte at x + 4. */
+                __m128i *d = (__m128i *)(j.mem + ((base + ((x >> 7) << 13) +
+                                                   row[x & 127]) & ~63));
+                _mm_storeu_si128(d + 0, _mm_unpacklo_epi64(a0, b0));
+                _mm_storeu_si128(d + 1, _mm_unpackhi_epi64(a0, b0));
+                _mm_storeu_si128(d + 2, _mm_unpacklo_epi64(a1, b1));
+                _mm_storeu_si128(d + 3, _mm_unpackhi_epi64(a1, b1));
+            }
+        }
+        return true;
+    }
+
+    const bool bytes = j.kind == kGsUpload8H;
+    const size_t stride = (size_t)(bytes ? j.rrw : j.rrw >> 1);
+    const __m128i keep = _mm_set1_epi32(
+        j.kind == kGsUpload8H ? 0x00ffffff
+                              : j.kind == kGsUpload4HL ? (int)0xf0ffffff : 0x0fffffff);
+    const __m128i nibble = _mm_set1_epi8(0x0f);
+    for (int y = y0; y < y1; y += 2)
+    {
+        const int base = GsCt32RowBase(j.dbp, j.dbw, y);
+        const int *row = t.ct32[y & 31];
+        const uint8_t *in = j.in + (size_t)(y - j.dsay) * stride;
+        for (int x = j.dsax; x < x1; x += 8)
+        {
+            unsigned char *column =
+                j.mem + ((size_t)(base + ((x >> 6) << 11) + row[x & 63]) << 2);
+            __m128i texels;
+            if (bytes)
+            {
+                texels = _mm_unpacklo_epi16(
+                    _mm_loadl_epi64((const __m128i *)in),
+                    _mm_loadl_epi64((const __m128i *)(in + stride)));
+                in += 8;
+            }
+            else
+            {
+                int two[2];
+                std::memcpy(&two[0], in, 4);
+                std::memcpy(&two[1], in + stride, 4);
+                const __m128i packed = _mm_unpacklo_epi8(
+                    _mm_cvtsi32_si128(two[0]), _mm_cvtsi32_si128(two[1]));
+                /* Bytes of the two rows alternate; so do their pairs of texels
+                 * once each byte is split, which is the words' order. */
+                const __m128i low = _mm_and_si128(packed, nibble);
+                const __m128i high = _mm_and_si128(_mm_srli_epi16(packed, 4), nibble);
+                texels = _mm_unpacklo_epi8(low, high);
+                if (j.kind == kGsUpload4HH)
+                {
+                    texels = _mm_slli_epi16(texels, 4);
+                }
+                in += 4;
+            }
+            GsStoreHighBytes(column, texels, keep);
+        }
+    }
+    return true;
+}
+#endif
+
 /* Rows y0..y1 (absolute, inside the transfer) of the job. */
 void GsUploadRows(const GsUploadJob &j, int y0, int y1)
 {
+#if defined(__x86_64__) || defined(_M_X64)
+    if (GsUploadColumns(j, y0, y1))
+    {
+        return;
+    }
+#endif
+
     const GsSwizzleTables &t = GsSwizzle();
     unsigned char *const mem = j.mem;
     const size_t size = j.size;

@@ -205,6 +205,7 @@ static constexpr ReiPan_Config kDefaultConfig = {
     /* .finder_dpad_mode = */ REIPAN_FINDER_DPAD_AIM,
     /* .left_stick_deadzone = */ 0,
     /* .right_stick_deadzone = */ 0,
+    /* .minimap             = */ 0,
 };
 
 ReiPan_Config reipan_config = kDefaultConfig;
@@ -1540,6 +1541,8 @@ static void ConfigLoadOnce(void)
         reipan_config.finder_dpad_mode = REIPAN_FINDER_DPAD_AIM;
     ReadInt("input", "left_stick_deadzone", &reipan_config.left_stick_deadzone);
     ReadInt("input", "right_stick_deadzone", &reipan_config.right_stick_deadzone);
+    ReadInt("game", "minimap", &reipan_config.minimap);
+    reipan_config.minimap = reipan_config.minimap != 0;
     reipan_config.left_stick_deadzone =
         std::clamp(reipan_config.left_stick_deadzone, 0, REIPAN_STICK_DEADZONE_MAX);
     reipan_config.right_stick_deadzone =
@@ -1723,6 +1726,17 @@ std::string BuildRumbleSection()
     return text;
 }
 
+/* [game]. */
+std::string BuildGameSection()
+{
+    return std::string(
+               "\n[game]\n"
+               "; 1 keeps a small map of the rooms around the player in the corner of\n"
+               ";   the screen during play. The original has none.\n"
+               "minimap = ") +
+           (reipan_config.minimap != 0 ? "1\n" : "0\n");
+}
+
 } // namespace
 
 int ReiPan_ConfigSave(void)
@@ -1778,7 +1792,7 @@ int ReiPan_ConfigSave(void)
     }
     const std::string input_section = BuildInputSection();
     const std::string camera_section = BuildCameraSection() + BuildMouseSection() +
-        BuildGyroSection() + BuildRumbleSection() +
+        BuildGyroSection() + BuildRumbleSection() + BuildGameSection() +
         "\n[overlay]\n"
 #ifdef REIPAN_SLPS_25544_CHS
         "; F1 changes the debug menu for the current session.\n"
@@ -2248,6 +2262,7 @@ int ReiPan_ConfigRestorePortDefaults(void)
     reipan_config.finder_dpad_mode = kDefaultConfig.finder_dpad_mode;
     reipan_config.left_stick_deadzone = kDefaultConfig.left_stick_deadzone;
     reipan_config.right_stick_deadzone = kDefaultConfig.right_stick_deadzone;
+    reipan_config.minimap = kDefaultConfig.minimap;
     ReiPan_ConfigApply();
     return ReiPan_ConfigCaptureAndSave();
 }

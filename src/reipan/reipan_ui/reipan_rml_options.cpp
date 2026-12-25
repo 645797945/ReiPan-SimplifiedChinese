@@ -402,6 +402,14 @@ Page GamePage()
         "Subtitles", Fixed("Captions under the spoken lines of the cutscenes."),
         [] { return GameOptions().subtitle != 0; },
         [](bool on) { GameOptions().subtitle = on ? 1 : 0; }));
+    rows.push_back(Toggle(
+        "Minimap",
+        Fixed("A small map of the rooms around you in the corner of the screen. Rooms you have not been in are not on it."),
+        [] { return reipan_config.minimap != 0; },
+        [](bool on) {
+            reipan_config.minimap = on ? 1 : 0;
+            ReiPan_ConfigSave();
+        }));
     rows.push_back(Slider(
         "Brightness",
         [] {
@@ -428,6 +436,7 @@ Page GamePage()
         GameOptions().vibration = defaults.now.vibration;
         GameOptions().subtitle = defaults.now.subtitle;
         reipan_config.renderer.hd_fonts = ReiPan_ConfigGetDefaults()->renderer.hd_fonts;
+        reipan_config.minimap = ReiPan_ConfigGetDefaults()->minimap;
         ReiPan_ConfigCaptureAndSave();
     }));
     return page;
