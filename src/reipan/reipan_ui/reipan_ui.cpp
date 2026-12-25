@@ -2670,7 +2670,6 @@ void DrawCameraSettingsMenu()
     const bool enabled = view != 0;
     const bool shoulder = view == 1;
     ImGui::TextDisabled(UiText("Right stick or mouse looks; R3 centres it."));
-    ImGui::TextDisabled(UiText("Events, the viewfinder and ladders keep their own."));
     ImGui::Separator();
 
     ImGui::BeginDisabled(!shoulder);
