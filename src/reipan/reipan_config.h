@@ -210,7 +210,8 @@ int ReiPan_ConfigTitleSceneText(int scene, char *buf, int size);
 int ReiPan_ConfigTitlePaste(const char *text, int replace);
 
 /*
- * The over-the-shoulder camera (gameplay/reipan_over_shoulder.h), section
+ * The over-the-shoulder camera and the first-person view
+ * (gameplay/reipan_over_shoulder.h), section
  * [over_shoulder_camera].  Distances in world units (Rei stands about 27
  * tall).  Every field is 4 bytes, so the overlay's settle-and-save compare can
  * memcmp it.
@@ -218,6 +219,7 @@ int ReiPan_ConfigTitlePaste(const char *text, int replace);
 typedef struct ReiPan_ConfigCamera
 {
     int   over_shoulder;     /* 0 the game's fixed cameras                  */
+    int   first_person;      /* with it: her eyes instead of her shoulder   */
     int   side_left;         /* the left shoulder instead of the right      */
     int   collision;         /* pull in against the drawn scenery           */
     int   auto_follow;       /* drift back behind her while she walks       */
@@ -227,6 +229,7 @@ typedef struct ReiPan_ConfigCamera
     float height;
     float side;
     float fov;               /* degrees, vertical                           */
+    float first_person_fov;  /* the same for the first-person view          */
     float sensitivity;
     float smoothing;
     int   quick_turn;

@@ -77,11 +77,19 @@ void ReiPan_GameMouseRequestLook(void);
  * x turns right, positive y looks up.  0 when the pointer is not captured. */
 int ReiPan_GameMouseLook(float *yaw, float *pitch);
 
+/* The mouse as a binding source (Options > Bindings), this frame: an SDL mouse
+ * button (1 left .. 5 x2) is down, or was clicked since the last read; a wheel
+ * notch in `dir` (REIPAN_WHEEL_*) is being pressed.  0 while a menu, the
+ * overlay or a screen has the mouse. */
+int ReiPan_GameMouseButtonDown(int button);
+int ReiPan_GameMouseWheelNotch(int dir);
+
 /* Play has the mouse this frame: no menu, overlay or screen holds it. */
 int ReiPan_GameMouseAvailable(void);
 
 /* An action's control this frame: went down, is down, came up.  The wheel is
- * only ever "went down" (one step per frame at most; the rest wait). */
+ * only ever "went down" (one step per frame at most; the rest wait).  A control
+ * bound to one of the game's buttons does only that, and reads as untouched. */
 int ReiPan_GameMousePressed(int act);
 int ReiPan_GameMouseHeld(int act);
 int ReiPan_GameMouseReleased(int act);

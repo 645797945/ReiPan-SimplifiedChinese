@@ -23,6 +23,12 @@ extern "C" {
  *
  * Distances are world units: Y grows downwards and Rei stands about 27
  * tall (measured on screen; the title-camera note's seventeen is short).
+ *
+ * The first-person view, after MioPan's, is the same camera put at her eyes:
+ * it takes and gives up the screen by the same rules, but it also goes through
+ * doors with her.  Her body faces where the view looks, so the left stick
+ * steps relative to it (PlyrFirstPersonMoveCtrl), and the eye is where the
+ * viewfinder's is, so raising and lowering the Camera Obscura keeps the aim.
  */
 
 /* What happens when the game cuts to an event camera while the player can
@@ -41,6 +47,7 @@ enum
 typedef struct ReiPan_OverShoulderSettings
 {
     int   enabled;          /* 0: the game's fixed cameras */
+    int   first_person;     /* with enabled: from her eyes, not her shoulder */
     int   side_left;        /* over the left shoulder instead of the right */
     int   collision;        /* pull in against the drawn scenery */
     int   auto_follow;      /* drift back behind the player while she walks */
@@ -50,6 +57,7 @@ typedef struct ReiPan_OverShoulderSettings
     float height;           /* pivot height above the feet, 10..32 */
     float side;             /* shoulder offset, 0..12 */
     float fov_deg;          /* vertical field of view, 35..80 */
+    float first_person_fov; /* the first-person view's, 45..90 */
     float sensitivity;      /* right-stick speed multiplier, 0.25..3 */
     float smoothing;        /* how much the pivot lags the player, 0..0.8 */
     int   quick_turn;       /* back + a new run press turns the camera 180 degrees */
@@ -102,6 +110,9 @@ const char *ReiPan_OverShoulderCameraName(int which);
 /* End of CameraMain()'s camera choice: replaces the shot when it may. */
 void ReiPan_OverShoulderCameraCtrl(void);
 
+/* End of CameraMain(). */
+void ReiPan_OverShoulderEndFrame(void);
+
 /* This camera is on screen (this frame, once CameraMain() has run). */
 int ReiPan_OverShoulderActive(void);
 
@@ -129,8 +140,21 @@ int ReiPan_OverShoulderMoveYaw(float stock_yaw, int stick_held, float *yaw);
 int  ReiPan_OverShoulderFinderKeepFacing(void);
 void ReiPan_OverShoulderFinderStart(float *facing, float *pitch, int from_gamepad);
 
-/* The camera is inside the player's shoulder: leave her model out. */
+/* The camera is inside the player's shoulder, or is her own eyes: leave her
+ * model out. */
 int ReiPan_OverShoulderHidePlayer(void);
+
+/* The first-person view is on screen and she is in ordinary control, so the
+ * left stick steps relative to the view. */
+int ReiPan_FirstPersonWalks(void);
+
+/* PlyrFirstPersonMoveCtrl(): the right stick and the mouse turn her and tilt
+ * the view.  `stick_held` as in ReiPan_OverShoulderMoveYaw(). */
+void ReiPan_FirstPersonLook(int stick_held);
+
+/* CharPlayerModel::UpdateLight(): non-zero while the first-person view is on
+ * screen, with where it looks: the torch follows it. */
+int ReiPan_FirstPersonView(float *pitch, float *yaw);
 
 /* ---- readout ------------------------------------------------------------ */
 

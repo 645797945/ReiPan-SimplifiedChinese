@@ -19,6 +19,7 @@
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_timer.h>
 
@@ -190,6 +191,7 @@ struct Held
 {
     int kind = REIPAN_SRC_NONE;
     int code = 0;
+    Uint64 until = 0;
 };
 
 /* Something a control answers to, and the control: a button (0..15) or a
@@ -1546,6 +1548,8 @@ Page ControlsPage()
  * to a button does not bind itself; and where it counts as let go. */
 constexpr int kCaptureTravel = 16000;
 constexpr int kReleaseTravel = 8000;
+/* How long after its last notch a bound flick of the wheel counts as over. */
+constexpr Uint64 kWheelRestMs = 250;
 /* The threshold the input layer gives an axis source by default
  * (REIPAN_TRIGGER_THRESHOLD), so the settings file need not spell it out. */
 constexpr int kAxisThreshold = 8000;
@@ -1600,11 +1604,37 @@ std::string PadAxisText(int axis, int dir)
     }
 }
 
+std::string MouseButtonText(int button)
+{
+    switch (button)
+    {
+    case SDL_BUTTON_LEFT: return "Left click";
+    case SDL_BUTTON_RIGHT: return "Right click";
+    case SDL_BUTTON_MIDDLE: return "Middle click";
+    case SDL_BUTTON_X1: return "Mouse 4";
+    case SDL_BUTTON_X2: return "Mouse 5";
+    default: return "Mouse " + std::to_string(button);
+    }
+}
+
+std::string MouseWheelText(int direction)
+{
+    switch (direction)
+    {
+    case REIPAN_WHEEL_UP: return "Wheel up";
+    case REIPAN_WHEEL_DOWN: return "Wheel down";
+    case REIPAN_WHEEL_LEFT: return "Wheel left";
+    default: return "Wheel right";
+    }
+}
+
 std::string SourceText(const ReiPan_InputSource &src)
 {
     switch (src.kind)
     {
     case REIPAN_SRC_KEY: return std::string(Translate(KeyText(src.code)));
+    case REIPAN_SRC_MOUSE_BUTTON: return std::string(Translate(MouseButtonText(src.code)));
+    case REIPAN_SRC_MOUSE_WHEEL: return std::string(Translate(MouseWheelText(src.code)));
     case REIPAN_SRC_PAD_BUTTON: return ReiPanRml::PadButtonName((SDL_GamepadButton)src.code);
     case REIPAN_SRC_PAD_AXIS: return std::string(Translate(PadAxisText(src.code, src.dir)));
     default: return "";
@@ -1615,7 +1645,8 @@ std::string SourceText(const ReiPan_InputSource &src)
 
 bool IsKeyboard(const ReiPan_InputSource &src)
 {
-    return src.kind == REIPAN_SRC_KEY;
+    return src.kind == REIPAN_SRC_KEY || src.kind == REIPAN_SRC_MOUSE_BUTTON ||
+           src.kind == REIPAN_SRC_MOUSE_WHEEL;
 }
 
 bool IsController(const ReiPan_InputSource &src)
@@ -1875,7 +1906,7 @@ std::string WaitingText(const Row &row, int cell)
 {
     if (cell == kCellKeyboard)
     {
-        return "Press a key...";
+        return "Press a key or click...";
     }
     return IsStick(row) ? "Push a stick..." : "Press a button...";
 }
@@ -1921,12 +1952,52 @@ void EndCapture(int held_kind, int held_code)
     CancelCapture();
     g_opt.held.kind = held_kind;
     g_opt.held.code = held_code;
+    g_opt.held.until = SDL_GetTicks() + kWheelRestMs;
 }
 
 void Bind(const Row &row, int cell, const ReiPan_InputSource &src)
 {
     SetCell(row, cell, &src);
     ReiPanRmlCommon::PlayDecide();
+}
+
+/* The pointer is on the capture window, whose Clear / Cancel choices stay
+ * clickable while a cell waits. */
+bool PointerOnCaptureDialog()
+{
+    if (g_opt.capture_dialog == nullptr)
+    {
+        return false;
+    }
+    Rml::Element *element =
+        g_opt.context != nullptr ? g_opt.context->GetHoverElement() : nullptr;
+    for (; element != nullptr; element = element->GetParentNode())
+    {
+        if (element == g_opt.capture_dialog)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The way a wheel event turns, or 0 for less than half a notch -- a
+ * touchpad's drift.  The finger's direction rather than the content's, as
+ * reipan_input reads it. */
+int WheelDirection(const SDL_MouseWheelEvent &wheel)
+{
+    const float sign = wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
+    const float x = wheel.x * sign;
+    const float y = wheel.y * sign;
+    if (std::fabs(y) >= std::fabs(x) && std::fabs(y) >= 0.5f)
+    {
+        return y > 0.0f ? REIPAN_WHEEL_UP : REIPAN_WHEEL_DOWN;
+    }
+    if (std::fabs(x) >= 0.5f)
+    {
+        return x > 0.0f ? REIPAN_WHEEL_RIGHT : REIPAN_WHEEL_LEFT;
+    }
+    return 0;
 }
 
 bool TakeCaptureEvent(const SDL_Event &event)
@@ -2001,6 +2072,37 @@ bool TakeCaptureEvent(const SDL_Event &event)
         EndCapture(REIPAN_SRC_PAD_AXIS, axis);
         return true;
     }
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    {
+        /* Any button binds, the left one too, except on the capture window's
+         * own Clear / Cancel choices.  Where a controller's input is wanted --
+         * and for a finger -- a click is the menu's, and gives up. */
+        const int button = event.button.button;
+        if (cell != kCellKeyboard || event.button.which == SDL_TOUCH_MOUSEID ||
+            (button == SDL_BUTTON_LEFT && PointerOnCaptureDialog()))
+        {
+            return false;
+        }
+        if (button > SDL_BUTTON_X2)
+        {
+            return true; /* a sixth button has no name in reipan_input */
+        }
+        Bind(*row, cell, ReiPan_InputSource{REIPAN_SRC_MOUSE_BUTTON, button, 0, 0});
+        EndCapture(REIPAN_SRC_MOUSE_BUTTON, button);
+        return true;
+    }
+    case SDL_EVENT_MOUSE_WHEEL:
+    {
+        const int direction = WheelDirection(event.wheel);
+        if (cell == kCellKeyboard && direction != 0 &&
+            event.wheel.which != SDL_TOUCH_MOUSEID)
+        {
+            Bind(*row, cell,
+                 ReiPan_InputSource{REIPAN_SRC_MOUSE_WHEEL, direction, 0, 0});
+            EndCapture(REIPAN_SRC_MOUSE_WHEEL, direction);
+        }
+        return true;
+    }
     case SDL_EVENT_KEY_UP:
     case SDL_EVENT_TEXT_INPUT:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
@@ -2052,6 +2154,28 @@ bool TakeHeldEvent(const SDL_Event &event)
                 return false;
             }
             return true;
+        }
+        break;
+    case REIPAN_SRC_MOUSE_BUTTON:
+        if ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+             event.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+            (int)event.button.button == held.code)
+        {
+            held = Held();
+            return event.type == SDL_EVENT_MOUSE_BUTTON_UP;
+        }
+        break;
+    case REIPAN_SRC_MOUSE_WHEEL:
+        if (event.type == SDL_EVENT_MOUSE_WHEEL)
+        {
+            /* The rest of the flick would scroll the page. */
+            const Uint64 now = SDL_GetTicks();
+            if (now < held.until)
+            {
+                held.until = now + kWheelRestMs;
+                return true;
+            }
+            held = Held();
         }
         break;
     default:
@@ -2141,7 +2265,7 @@ std::string BindingHelp(const Row &row)
 Row Columns(const char *label)
 {
     Row row = Heading(label);
-    row.names = {"Keyboard", "Controller"};
+    row.names = {"Keyboard / mouse", "Controller"};
     return row;
 }
 
@@ -2359,9 +2483,21 @@ bool CameraOn()
     return CameraSettings().enabled != 0;
 }
 
+bool ShoulderOn()
+{
+    const ReiPan_OverShoulderSettings s = CameraSettings();
+    return s.enabled != 0 && s.first_person == 0;
+}
+
+bool FirstPersonOn()
+{
+    const ReiPan_OverShoulderSettings s = CameraSettings();
+    return s.enabled != 0 && s.first_person != 0;
+}
+
 Row CameraSlider(const char *label, const char *help, float min, float max,
                  float step, float ReiPan_OverShoulderSettings::*field,
-                 const char *format)
+                 const char *format, std::function<bool()> when = ShoulderOn)
 {
     return When(Slider(label, Fixed(help), min, max, step,
                        [field] { return CameraSettings().*field; },
@@ -2371,12 +2507,12 @@ Row CameraSlider(const char *label, const char *help, float min, float max,
                            });
                        },
                        Format(format)),
-                CameraOn);
+                std::move(when));
 }
 
 Row CameraToggle(const char *label, const char *help,
                  int ReiPan_OverShoulderSettings::*field, const char *off,
-                 const char *on)
+                 const char *on, std::function<bool()> when = ShoulderOn)
 {
     return When(Toggle(label, Fixed(help),
                        [field] { return CameraSettings().*field != 0; },
@@ -2386,7 +2522,7 @@ Row CameraToggle(const char *label, const char *help,
                            });
                        },
                        off, on),
-                CameraOn);
+                std::move(when));
 }
 
 Page CameraPage()
@@ -2399,13 +2535,16 @@ Page CameraPage()
         Fixed("Fixed: the game's own camera angles. Over the shoulder: a "
               "camera behind and beside her that the right stick turns and R3 "
               "puts back behind her; the left stick walks the way it is "
-              "pushed, as the camera sees it. Events, the Camera Obscura and "
-              "ladders keep their own cameras."),
-        {"Fixed", "Over the shoulder"},
-        [] { return CameraOn() ? 1 : 0; },
+              "pushed, as the camera sees it. First person: her own eyes, with "
+              "the left stick stepping relative to the view and R3 levelling "
+              "it; events, the Camera Obscura and ladders keep their own "
+              "cameras."),
+        {"Fixed", "Over the shoulder", "First person"},
+        [] { return FirstPersonOn() ? 2 : CameraOn() ? 1 : 0; },
         [](int value) {
             EditCamera([value](ReiPan_OverShoulderSettings &s) {
                 s.enabled = value != 0 ? 1 : 0;
+                s.first_person = value == 2 ? 1 : 0;
             });
         }));
     rows.push_back(CameraToggle(
@@ -2442,7 +2581,7 @@ Page CameraPage()
         "Vertical look",
         "Which way up and down turn the camera, on top of the Controls page's "
         "Point of view.",
-        &ReiPan_OverShoulderSettings::invert_y, "Normal", "Reverse"));
+        &ReiPan_OverShoulderSettings::invert_y, "Normal", "Reverse", CameraOn));
 
     rows.push_back(CameraToggle(
         "180 degree turn", "Press Run while moving backwards to turn around.",
@@ -2480,15 +2619,23 @@ Page CameraPage()
     rows.push_back(CameraSlider("Field of view", "Vertical, in degrees.",
                                 35.0f, 80.0f, 1.0f,
                                 &ReiPan_OverShoulderSettings::fov_deg, "%.0f"));
+    rows.push_back(CameraSlider("First-person field of view",
+                                "Vertical, in degrees. The Camera Obscura's is about 48.",
+                                45.0f, 90.0f, 1.0f,
+                                &ReiPan_OverShoulderSettings::first_person_fov, "%.0f",
+                                FirstPersonOn));
     rows.push_back(CameraSlider("Look speed", "How fast the right stick turns it.",
                                 0.25f, 3.0f, 0.05f,
-                                &ReiPan_OverShoulderSettings::sensitivity, "%.2fx"));
+                                &ReiPan_OverShoulderSettings::sensitivity, "%.2fx",
+                                CameraOn));
     rows.push_back(CameraSlider("Stick horizontal speed", "Scale horizontal camera speed for the right stick.",
                                 0.1f, 3.0f, 0.05f,
-                                &ReiPan_OverShoulderSettings::stick_yaw_speed, "%.2fx"));
+                                &ReiPan_OverShoulderSettings::stick_yaw_speed, "%.2fx",
+                                CameraOn));
     rows.push_back(CameraSlider("Stick vertical speed", "Scale vertical camera speed for the right stick.",
                                 0.1f, 3.0f, 0.05f,
-                                &ReiPan_OverShoulderSettings::stick_pitch_speed, "%.2fx"));
+                                &ReiPan_OverShoulderSettings::stick_pitch_speed, "%.2fx",
+                                CameraOn));
     rows.push_back(CameraSlider("Smoothing", "How far the camera lags her movement.",
                                 0.0f, 0.8f, 0.05f,
                                 &ReiPan_OverShoulderSettings::smoothing, "%.2f"));

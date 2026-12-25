@@ -28,6 +28,11 @@
  *  made meanwhile keeps it; unticking stops it and leaves what is set.
  *
  *  For scripted runs REIPAN_UNLOCK_ALL=1 ticks it at boot.
+ *
+ *  Assists > "Fast movement" is FF2's debug menu's HIGH SPEED, which FF3 has
+ *  no trace of: outside the viewfinder, crawling, ladders and doors she covers
+ *  REIPAN_FAST_MOVE_RATE times the ground a tick, the animation unchanged
+ *  (PlyrMoveUpdate). Not saved; REIPAN_FAST_MOVE=1 ticks it at boot.
  * ======================================================================== */
 #ifndef REIPAN_ASSISTS_H
 #define REIPAN_ASSISTS_H
@@ -35,5 +40,10 @@
 void ReiPan_AssistsFrame(void);             // game thread, top of every frame
 int  ReiPan_AssistsUnlockAll(void);         // the menu's tick
 void ReiPan_AssistsSetUnlockAll(int on);
+
+#define REIPAN_FAST_MOVE_RATE 4             // FF2's hi_spd
+
+int  ReiPan_AssistsFastMove(void);
+void ReiPan_AssistsSetFastMove(int on);
 
 #endif /* REIPAN_ASSISTS_H */

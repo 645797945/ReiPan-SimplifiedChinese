@@ -234,6 +234,15 @@ static int SourceMagnitude(const ReiPan_InputSource *src, const bool *keys)
         }
         return value > REIPAN_SRC_FULL ? REIPAN_SRC_FULL : value;
 
+    // Both answer the state latched at the last update rather than SDL's live
+    // state, so a click shorter than one update still reads as a press and a
+    // button pressed on a menu or the overlay never reaches the game at all.
+    case REIPAN_SRC_MOUSE_BUTTON:
+        return ReiPan_GameMouseButtonDown(src->code) ? REIPAN_SRC_FULL : 0;
+
+    case REIPAN_SRC_MOUSE_WHEEL:
+        return ReiPan_GameMouseWheelNotch(src->code) ? REIPAN_SRC_FULL : 0;
+
     default:
         return 0;
     }
@@ -1278,6 +1287,38 @@ int ReiPan_InputSetStickBinding(int stick, const ReiPan_InputStickBinding *in)
     return 1;
 }
 
+static int SameSource(const ReiPan_InputSource *src, int kind, int code)
+{
+    return src->kind == kind && src->code == code;
+}
+
+int ReiPan_InputSourceBound(int kind, int code)
+{
+    int i;
+    int s;
+
+    EnsureBindings();
+    for (i = 0; i < REIPAN_PAD_BUTTON_COUNT; i++)
+    {
+        for (s = 0; s < REIPAN_INPUT_MAX_SOURCES; s++)
+        {
+            if (SameSource(&s_buttons[i].src[s], kind, code))
+            {
+                return 1;
+            }
+        }
+    }
+    for (i = 0; i < REIPAN_PAD_STICK_COUNT; i++)
+    {
+        if (SameSource(&s_sticks[i].neg, kind, code) ||
+            SameSource(&s_sticks[i].pos, kind, code))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void ApplySuppression(void)
 {
     const int was = s_suppressed;
@@ -1379,7 +1420,9 @@ void ReiPan_InputResetKeyboardBindings(void)
         auto &binding = s_buttons[button];
         for (auto &source : binding.src)
         {
-            if (source.kind == REIPAN_SRC_KEY)
+            if (source.kind == REIPAN_SRC_KEY ||
+                source.kind == REIPAN_SRC_MOUSE_BUTTON ||
+                source.kind == REIPAN_SRC_MOUSE_WHEEL)
                 source = {};
         }
         int slot = 0;
@@ -1397,9 +1440,15 @@ void ReiPan_InputResetKeyboardBindings(void)
     {
         auto &binding = s_sticks[axis];
         const auto &defaults = s_default_sticks[axis];
-        if (binding.neg.kind == REIPAN_SRC_NONE || binding.neg.kind == REIPAN_SRC_KEY)
+        if (binding.neg.kind == REIPAN_SRC_NONE ||
+            binding.neg.kind == REIPAN_SRC_KEY ||
+            binding.neg.kind == REIPAN_SRC_MOUSE_BUTTON ||
+            binding.neg.kind == REIPAN_SRC_MOUSE_WHEEL)
             binding.neg = defaults.neg;
-        if (binding.pos.kind == REIPAN_SRC_NONE || binding.pos.kind == REIPAN_SRC_KEY)
+        if (binding.pos.kind == REIPAN_SRC_NONE ||
+            binding.pos.kind == REIPAN_SRC_KEY ||
+            binding.pos.kind == REIPAN_SRC_MOUSE_BUTTON ||
+            binding.pos.kind == REIPAN_SRC_MOUSE_WHEEL)
             binding.pos = defaults.pos;
     }
     memset(s_stick_ramp, 0, sizeof(s_stick_ramp));
@@ -1415,6 +1464,30 @@ int ReiPan_InputBindingsAreDefault(void)
 // ---------------------------------------------------------------------------
 //  Text form
 // ---------------------------------------------------------------------------
+
+// SDL has no names for these, so the file uses its own.  Indexed by SDL button
+// number and by REIPAN_WHEEL_*; slot 0 is unused in both.
+static const char *const s_mouse_button_names[] = {
+    0, "left", "middle", "right", "x1", "x2"
+};
+static const char *const s_wheel_names[] = {
+    0, "up", "down", "left", "right"
+};
+
+// The code of `name` in one of the tables above, or 0.
+static int CodeFromName(const char *name, const char *const *names, int count)
+{
+    int i;
+
+    for (i = 1; i < count; i++)
+    {
+        if (SDL_strcasecmp(name, names[i]) == 0)
+        {
+            return i;
+        }
+    }
+    return 0;
+}
 
 int ReiPan_InputSourceToString(const ReiPan_InputSource *src, char *buf, int len)
 {
@@ -1442,6 +1515,20 @@ int ReiPan_InputSourceToString(const ReiPan_InputSource *src, char *buf, int len
     case REIPAN_SRC_PAD_AXIS:
         name = SDL_GetGamepadStringForAxis((SDL_GamepadAxis)src->code);
         prefix = src->dir < 0 ? "axis-:" : "axis+:";
+        break;
+
+    case REIPAN_SRC_MOUSE_BUTTON:
+        name = src->code >= 1 && src->code < (int)SDL_arraysize(s_mouse_button_names)
+                   ? s_mouse_button_names[src->code]
+                   : 0;
+        prefix = "mouse:";
+        break;
+
+    case REIPAN_SRC_MOUSE_WHEEL:
+        name = src->code >= 1 && src->code < (int)SDL_arraysize(s_wheel_names)
+                   ? s_wheel_names[src->code]
+                   : 0;
+        prefix = "wheel:";
         break;
 
     default:
@@ -1483,6 +1570,30 @@ int ReiPan_InputSourceFromString(const char *text, ReiPan_InputSource *out)
     }
 
     memset(&parsed, 0, sizeof(parsed));
+
+    // The mouse has no threshold and no SDL name lookup, so it is settled
+    // here rather than in the shared path below.
+    if (SDL_strncmp(text, "mouse:", 6) == 0 || SDL_strncmp(text, "wheel:", 6) == 0)
+    {
+        if (text[0] == 'm')
+        {
+            parsed.kind = REIPAN_SRC_MOUSE_BUTTON;
+            parsed.code = CodeFromName(text + 6, s_mouse_button_names,
+                                       (int)SDL_arraysize(s_mouse_button_names));
+        }
+        else
+        {
+            parsed.kind = REIPAN_SRC_MOUSE_WHEEL;
+            parsed.code = CodeFromName(text + 6, s_wheel_names,
+                                       (int)SDL_arraysize(s_wheel_names));
+        }
+        if (parsed.code == 0)
+        {
+            return 0;
+        }
+        *out = parsed;
+        return 1;
+    }
 
     if (SDL_strncmp(text, "key:", 4) == 0)
     {

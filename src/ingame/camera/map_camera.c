@@ -244,6 +244,8 @@ int CameraMain(void)
     if (QuakeCameraCtrl.RequestFlg != 0)
         QuakeCameraMain();
 
+    ReiPan_OverShoulderEndFrame();  // PC
+
     FinderInOverRapCtrl();
     return 0;
 }
@@ -1631,4 +1633,3 @@ static int QuakeCameraMain(void)
     gra3dApplyCamera(nullptr, 1, 1);
     return 1;
 }
-

@@ -1588,8 +1588,11 @@ void PlyrNormalCtrl(void)
         else if ((bits & 2) == 0)
         {
             // PC: the over-the-shoulder camera walks the player relative to
-            // itself whatever the control option says.
-            if (opt->now.b11 != 0 && opt->now.b11 == 1 && !ReiPan_OverShoulderOwnsMovement())
+            // itself whatever the control option says, and so does the
+            // first-person view.
+            if (ReiPan_FirstPersonWalks())
+                PlyrFirstPersonMoveCtrl();
+            else if (opt->now.b11 != 0 && opt->now.b11 == 1 && !ReiPan_OverShoulderOwnsMovement())
                 PlyrTankMoveCtrl();
             else
                 PlyrMoveDirCtrl();

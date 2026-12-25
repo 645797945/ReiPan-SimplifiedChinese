@@ -32,6 +32,7 @@
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_misc.h>
+#include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_timer.h>
 
 #include <algorithm>
@@ -1163,7 +1164,7 @@ void PersistSettingsIfChanged()
         std::memcmp(&title_seen, &reipan_config.title, sizeof(title_seen)) != 0;
     title_seen = reipan_config.title;
 
-    static_assert(sizeof(ReiPan_ConfigCamera) == 8 * sizeof(int) + 11 * sizeof(float),
+    static_assert(sizeof(ReiPan_ConfigCamera) == 9 * sizeof(int) + 12 * sizeof(float),
                   "ReiPan_ConfigCamera gained padding; compare by field");
     static_assert(sizeof(ReiPan_ConfigMouse) == 8 * sizeof(int),
                   "ReiPan_ConfigMouse gained padding; compare by field");
@@ -1345,6 +1346,49 @@ bool HandleCaptureEvent(const SDL_Event *event)
         src.dir = value < 0 ? -1 : 1;
         src.threshold = 8000;
     }
+    else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+             event->button.which != SDL_TOUCH_MOUSEID)
+    {
+        /* The left button binds only when clicked away from the overlay.  On
+         * it, a left click is still a click -- "press..." is how a capture is
+         * cancelled by mouse, and taking that away would leave the cell
+         * impossible to back out of without the keyboard. */
+        if (event->button.button > SDL_BUTTON_X2 ||
+            (event->button.button == SDL_BUTTON_LEFT &&
+             ImGui::GetIO().WantCaptureMouse))
+        {
+            return false;
+        }
+        src.kind = REIPAN_SRC_MOUSE_BUTTON;
+        src.code = (int)event->button.button;
+    }
+    else if (event->type == SDL_EVENT_MOUSE_WHEEL &&
+             event->wheel.which != SDL_TOUCH_MOUSEID)
+    {
+        /* Half a notch, so a touchpad's drift does not bind itself; and the
+         * finger's direction rather than the content's, as reipan_input reads
+         * it. */
+        float x = event->wheel.x;
+        float y = event->wheel.y;
+        if (event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
+        {
+            x = -x;
+            y = -y;
+        }
+        if (std::fabs(y) >= std::fabs(x) && std::fabs(y) >= 0.5f)
+        {
+            src.code = y > 0.0f ? REIPAN_WHEEL_UP : REIPAN_WHEEL_DOWN;
+        }
+        else if (std::fabs(x) >= 0.5f)
+        {
+            src.code = x > 0.0f ? REIPAN_WHEEL_RIGHT : REIPAN_WHEEL_LEFT;
+        }
+        else
+        {
+            return false;
+        }
+        src.kind = REIPAN_SRC_MOUSE_WHEEL;
+    }
     else
     {
         return false;
@@ -1366,8 +1410,34 @@ void ControlSourceText(const ReiPan_InputSource &src, char *buf, int len)
     const char *separator = std::strchr(buf, ':');
     if (separator == nullptr)
         return;
-    const std::string name(Translate(separator + 1));
+    const char *label = separator + 1;
+    if (src.kind == REIPAN_SRC_MOUSE_BUTTON)
+    {
+        switch (src.code)
+        {
+        case SDL_BUTTON_LEFT: label = "Left click"; break;
+        case SDL_BUTTON_RIGHT: label = "Right click"; break;
+        case SDL_BUTTON_MIDDLE: label = "Middle click"; break;
+        case SDL_BUTTON_X1: label = "Mouse 4"; break;
+        case SDL_BUTTON_X2: label = "Mouse 5"; break;
+        default: break;
+        }
+    }
+    else if (src.kind == REIPAN_SRC_MOUSE_WHEEL)
+    {
+        switch (src.code)
+        {
+        case REIPAN_WHEEL_UP: label = "Wheel up"; break;
+        case REIPAN_WHEEL_DOWN: label = "Wheel down"; break;
+        case REIPAN_WHEEL_LEFT: label = "Wheel left"; break;
+        case REIPAN_WHEEL_RIGHT: label = "Wheel right"; break;
+        default: break;
+        }
+    }
+    const std::string name(Translate(label));
     const char *format = src.kind == REIPAN_SRC_KEY ? UiText("Keyboard: %s")
+                         : src.kind == REIPAN_SRC_MOUSE_BUTTON ? UiText("Mouse: %s")
+                         : src.kind == REIPAN_SRC_MOUSE_WHEEL ? UiText("Wheel: %s")
                          : src.kind == REIPAN_SRC_PAD_BUTTON ? UiText("Gamepad: %s")
                          : src.dir < 0 ? UiText("Axis -: %s") : UiText("Axis +: %s");
     SDL_snprintf(buf, (size_t)len, format, name.c_str());
@@ -1480,7 +1550,9 @@ void DrawControlsWindow()
         ImGui::TextWrapped(
             UiText("These 16 buttons and 4 stick axes are what the whole game reads "
             "through, so rebinding one here moves it everywhere at once. Click "
-            "a binding, then press the key, gamepad button or trigger you want."));
+            "a binding, then press the key, gamepad button or trigger you want, "
+            "or use the mouse: its wheel, or a button -- the left one away from "
+            "this window."));
         ImGui::TextDisabled(
             UiText("Esc cancels   Backspace clears   up to %d sources per button"),
             REIPAN_INPUT_MAX_SOURCES);
@@ -2580,28 +2652,41 @@ void DrawCameraSettingsMenu()
     ReiPan_OverShoulderGetSettings(&s);
     bool changed = false;
 
-    bool enabled = s.enabled != 0;
-    if (ImGui::MenuItem(UiText("Over-the-shoulder camera"), nullptr, &enabled))
+    const int view = s.enabled == 0 ? 0 : s.first_person == 0 ? 1 : 2;
+    static const char *const kViews[] = {
+        UiText("The game's fixed cameras"),
+        UiText("Over the shoulder"),
+        UiText("First person"),
+    };
+    for (int i = 0; i < 3; i++)
     {
-        s.enabled = enabled ? 1 : 0;
-        changed = true;
+        if (ImGui::MenuItem(kViews[i], nullptr, view == i) && view != i)
+        {
+            s.enabled = i != 0 ? 1 : 0;
+            s.first_person = i == 2 ? 1 : 0;
+            changed = true;
+        }
     }
-    ImGui::TextDisabled(UiText("Right stick turns it, R3 puts it behind her."));
+    const bool enabled = view != 0;
+    const bool shoulder = view == 1;
+    ImGui::TextDisabled(UiText("Right stick or mouse looks; R3 centres it."));
     ImGui::TextDisabled(UiText("Events, the viewfinder and ladders keep their own."));
     ImGui::Separator();
 
+    ImGui::BeginDisabled(!shoulder);
     bool left = s.side_left != 0;
-    if (ImGui::MenuItem(UiText("Left shoulder"), nullptr, &left, enabled))
+    if (ImGui::MenuItem(UiText("Left shoulder"), nullptr, &left))
     {
         s.side_left = left ? 1 : 0;
         changed = true;
     }
     bool collision = s.collision != 0;
-    if (ImGui::MenuItem(UiText("Collision"), nullptr, &collision, enabled))
+    if (ImGui::MenuItem(UiText("Collision"), nullptr, &collision))
     {
         s.collision = collision ? 1 : 0;
         changed = true;
     }
+    ImGui::EndDisabled();
     if (ImGui::BeginMenu(UiText("Scare camera"), enabled))
     {
         static const char *const kScare[REIPAN_OTS_SCARE_COUNT] = {
@@ -2621,11 +2706,13 @@ void DrawCameraSettingsMenu()
         ImGui::TextDisabled(UiText("she can still walk."));
         ImGui::EndMenu();
     }
-    if (ImGui::MenuItem(UiText("180 degree turn"), nullptr, s.quick_turn != 0, enabled))
+    ImGui::BeginDisabled(!shoulder);
+    if (ImGui::MenuItem(UiText("180 degree turn"), nullptr, s.quick_turn != 0))
     {
         s.quick_turn = !s.quick_turn;
         changed = true;
     }
+    ImGui::EndDisabled();
     if (ImGui::BeginMenu(UiText("L3 run"), enabled))
     {
         const char *modes[] = {UiText("Off"), UiText("Hold"), UiText("Toggle")};
@@ -2639,13 +2726,14 @@ void DrawCameraSettingsMenu()
         }
         ImGui::EndMenu();
     }
+    ImGui::BeginDisabled(!shoulder);
     bool follow = s.auto_follow != 0;
-    if (ImGui::MenuItem(UiText("Follow behind while walking"), nullptr, &follow,
-                        enabled))
+    if (ImGui::MenuItem(UiText("Follow behind while walking"), nullptr, &follow))
     {
         s.auto_follow = follow ? 1 : 0;
         changed = true;
     }
+    ImGui::EndDisabled();
     bool invert = s.invert_y != 0;
     if (ImGui::MenuItem(UiText("Invert vertical look"), nullptr, &invert, enabled))
     {
@@ -2654,8 +2742,8 @@ void DrawCameraSettingsMenu()
     }
     ImGui::Separator();
 
-    ImGui::BeginDisabled(!enabled);
     ImGui::PushItemWidth(220.0f);
+    ImGui::BeginDisabled(!shoulder);
     changed |= ImGui::SliderFloat(UiText("Distance"), &s.distance, 10.0f, 45.0f, "%.1f");
     changed |= ImGui::SliderFloat(UiText("Height"), &s.height, 10.0f, 32.0f, "%.1f");
     changed |= ImGui::SliderFloat(UiText("Target height"), &s.target_height, -10.0f, 10.0f, "%.1f");
@@ -2666,21 +2754,29 @@ void DrawCameraSettingsMenu()
                                   "%.1f");
     changed |= ImGui::SliderFloat(UiText("Field of view"), &s.fov_deg, 35.0f, 80.0f,
                                   UiText("%.0f deg"));
+    changed |= ImGui::SliderFloat(UiText("Smoothing"), &s.smoothing, 0.0f, 0.8f,
+                                  "%.2f");
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(view != 2);
+    changed |= ImGui::SliderFloat(UiText("First-person field of view"),
+                                  &s.first_person_fov, 45.0f, 90.0f,
+                                  UiText("%.0f deg"));
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!enabled);
     changed |= ImGui::SliderFloat(UiText("Look speed"), &s.sensitivity, 0.25f, 3.0f,
                                   UiText("%.2fx"));
     changed |= ImGui::SliderFloat(UiText("Stick horizontal speed"), &s.stick_yaw_speed, 0.1f, 3.0f,
                                   UiText("%.2fx"));
     changed |= ImGui::SliderFloat(UiText("Stick vertical speed"), &s.stick_pitch_speed, 0.1f, 3.0f,
                                   UiText("%.2fx"));
-    changed |= ImGui::SliderFloat(UiText("Smoothing"), &s.smoothing, 0.0f, 0.8f,
-                                  "%.2f");
-    ImGui::PopItemWidth();
     ImGui::EndDisabled();
+    ImGui::PopItemWidth();
     if (ImGui::MenuItem(UiText("Reset camera settings"), nullptr, false, enabled))
     {
         ReiPan_OverShoulderSettings d;
         ReiPan_OverShoulderDefaults(&d);
         d.enabled = s.enabled;
+        d.first_person = s.first_person;
         s = d;
         changed = true;
     }
@@ -2712,10 +2808,13 @@ void DrawCameraSettingsMenu()
         ImGui::TextDisabled(UiText("Yaw %.0f  pitch %.0f%s%s"), d.yaw_deg, d.pitch_deg,
                             d.over_event ? "  (over an event camera)" : "",
                             d.guiding ? "  guiding" : "");
-        ImGui::TextDisabled(UiText("Back %.1f of %.1f  (scenery allows %.1f)"), d.boom,
-                            d.requested, d.allowed);
-        ImGui::TextDisabled(UiText("Scenery: %d pieces, %d crossed, %d triangles"),
-                            d.pieces, d.pieces_tested, d.triangles_tested);
+        if (shoulder)
+        {
+            ImGui::TextDisabled(UiText("Back %.1f of %.1f  (scenery allows %.1f)"), d.boom,
+                                d.requested, d.allowed);
+            ImGui::TextDisabled(UiText("Scenery: %d pieces, %d crossed, %d triangles"),
+                                d.pieces, d.pieces_tested, d.triangles_tested);
+        }
         if (d.hit)
         {
             ImGui::TextDisabled(UiText("Stopped by a piece %.1f x %.1f x %.1f"),
@@ -2801,6 +2900,19 @@ void DrawAssistsMenu()
     {
         return;
     }
+
+    bool fast = ReiPan_AssistsFastMove() != 0;
+    if (ImGui::MenuItem(UiText("Fast movement"), nullptr, &fast))
+    {
+        ReiPan_AssistsSetFastMove(fast ? 1 : 0);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip(UiText("Walks and runs %d times as fast. Not while crawling, on\n"
+                                 "ladders or in the viewfinder. Off again at the next start."),
+                          REIPAN_FAST_MOVE_RATE);
+    }
+    ImGui::Separator();
 
     DrawUnlocksMenu();
     ImGui::EndMenu();
