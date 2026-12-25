@@ -1110,4 +1110,6 @@
     {"Wheel: %s", "滚轮 · %s"},
     {"These 16 buttons and 4 stick axes are what the whole game reads through, so rebinding one here moves it everywhere at once. Click a binding, then press the key, gamepad button or trigger you want, or use the mouse: its wheel, or a button -- the left one away from this window.", "游戏通过这 16 个按键和 4 个摇杆轴读取输入。点击绑定项后，按下键盘按键、手柄按钮或扳机即可绑定；也可使用鼠标滚轮或鼠标按键（在本窗口外的区域点击鼠标左键）。"},
     {"Fast movement", "快速移动"},
+    {"Minimap", "小地图"},
+    {"A small map of the rooms around you in the corner of the screen. Rooms you have not been in are not on it.", "在屏幕角落显示周围房间的小地图。未探索过的房间不会显示。"},
     {"Walks and runs %d times as fast. Not while crawling, on\nladders or in the viewfinder. Off again at the next start.", "行走与奔跑速度提高至 %d 倍。爬行、爬梯或举起射影机时无效。下次启动时恢复关闭。"},
