@@ -126,6 +126,7 @@ float PlyrGetMapObjDir(RCB_OBJ **obj0, RCB_OBJ **obj1);   // radians
 int   PlyrMapDirAnimeCtrl(void);        // PlyrAnimeCtrl: non-zero leaves the anime to it (unless mode 8 / hold flags)
 int   PlyrOnMapDirObj(void);            // a direction object at the player
 void  PlyrMoveDirCtrl(void);            // PlyrNormalCtrl: option b11 != 1 (camera-relative)
+void  PlyrFirstPersonMoveCtrl(void);    // PC: PlyrNormalCtrl under the first-person view
 void  PlyrTankMoveCtrl(void);           // PlyrNormalCtrl: option b11 == 1 (the d-pad turns)
 void  PlyrFinderMoveCtrl(void);         // PlyrFinderCtrl: turning, pitch, the finder point, steps
 float PlyrGetStickAngle(void);          // 10.0: none

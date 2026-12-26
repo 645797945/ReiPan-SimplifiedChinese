@@ -150,6 +150,7 @@ static constexpr ReiPan_Config kDefaultConfig = {
     /* .camera = */ {
         /* Off: the fixed angles are the game as it was made. */
         /* .over_shoulder     = */ 0,
+        /* .first_person      = */ 0,
         /* .side_left         = */ 0,
         /* .collision         = */ 1,
         /* .auto_follow       = */ 1,
@@ -160,6 +161,7 @@ static constexpr ReiPan_Config kDefaultConfig = {
         /* .height            = */ 26.0f,
         /* .side              = */ 3.5f,
         /* .fov               = */ 60.0f,
+        /* .first_person_fov  = */ 60.0f,
         /* .sensitivity       = */ 1.0f,
         /* .smoothing         = */ 0.3f,
         /* .quick_turn        = */ 0,
@@ -205,6 +207,7 @@ static constexpr ReiPan_Config kDefaultConfig = {
     /* .finder_dpad_mode = */ REIPAN_FINDER_DPAD_AIM,
     /* .left_stick_deadzone = */ 0,
     /* .right_stick_deadzone = */ 0,
+    /* .minimap             = */ 0,
 };
 
 ReiPan_Config reipan_config = kDefaultConfig;
@@ -970,7 +973,7 @@ const char *const kInputStickNames[REIPAN_PAD_STICK_COUNT] = {
 std::vector<std::string> SplitSources(const std::string &value)
 {
     static const char *const kPrefixes[] = {
-        "key:", "pad:", "axis+:", "axis-:", "none"
+        "key:", "mouse:", "wheel:", "pad:", "axis+:", "axis-:", "none"
     };
 
     std::vector<size_t> starts;
@@ -1194,6 +1197,8 @@ std::string BuildInputSection()
         ";\n"
         ";   key:<name>     a keyboard key, by SDL's name: \"Space\",\n"
         ";                  \"Left Shift\", \"F1\", \",\"\n"
+        ";   mouse:<name>   a mouse button: left, middle, right, x1, x2\n"
+        ";   wheel:<way>    a notch of its wheel: up, down, left, right\n"
         ";   pad:<name>     a gamepad button: \"a\", \"leftshoulder\", \"start\"\n"
         ";   axis+:<name>   a gamepad axis, positive half: \"lefttrigger\"\n"
         ";   axis-:<name>   the negative half of one\n"
@@ -1461,6 +1466,7 @@ static void ConfigLoadOnce(void)
 
     ReiPan_ConfigCamera *cam = &reipan_config.camera;
     ReadInt("over_shoulder_camera", "enabled", &cam->over_shoulder);
+    ReadInt("over_shoulder_camera", "first_person", &cam->first_person);
     ReadInt("over_shoulder_camera", "left_shoulder", &cam->side_left);
     ReadInt("over_shoulder_camera", "collision", &cam->collision);
     ReadInt("over_shoulder_camera", "auto_follow", &cam->auto_follow);
@@ -1489,6 +1495,7 @@ static void ConfigLoadOnce(void)
     ReadFloat("over_shoulder_camera", "height", &cam->height);
     ReadFloat("over_shoulder_camera", "side", &cam->side);
     ReadFloat("over_shoulder_camera", "fov", &cam->fov);
+    ReadFloat("over_shoulder_camera", "first_person_fov", &cam->first_person_fov);
     ReadFloat("over_shoulder_camera", "sensitivity", &cam->sensitivity);
     ReadFloat("over_shoulder_camera", "smoothing", &cam->smoothing);
     ReadInt("over_shoulder_camera", "quick_turn", &cam->quick_turn);
@@ -1540,6 +1547,8 @@ static void ConfigLoadOnce(void)
         reipan_config.finder_dpad_mode = REIPAN_FINDER_DPAD_AIM;
     ReadInt("input", "left_stick_deadzone", &reipan_config.left_stick_deadzone);
     ReadInt("input", "right_stick_deadzone", &reipan_config.right_stick_deadzone);
+    ReadInt("game", "minimap", &reipan_config.minimap);
+    reipan_config.minimap = reipan_config.minimap != 0;
     reipan_config.left_stick_deadzone =
         std::clamp(reipan_config.left_stick_deadzone, 0, REIPAN_STICK_DEADZONE_MAX);
     reipan_config.right_stick_deadzone =
@@ -1587,6 +1596,11 @@ std::string BuildCameraSection()
         ";   game's other special shots still play as they were made.\n"
         ";   0 off, 1 on.\n"
         "enabled = %d\n"
+        "; 1 looks through her own eyes instead, doors included: the left\n"
+        ";   stick steps relative to the view and R3 levels it. Needs\n"
+        ";   enabled = 1; of the rest only invert_y, scare_camera,\n"
+        ";   first_person_fov and sensitivity apply.\n"
+        "first_person = %d\n"
         "; 1 over the left shoulder instead of the right.\n"
         "left_shoulder = %d\n"
         "; Pull in against the rooms and furniture as they are drawn: over a\n"
@@ -1612,6 +1626,8 @@ std::string BuildCameraSection()
         "side = %.2f\n"
         "; Vertical field of view in degrees, 35..80.\n"
         "fov = %.1f\n"
+        "; The first-person view's, 45..90.\n"
+        "first_person_fov = %.1f\n"
         "; Right-stick speed, 0.25..3.\n"
         "sensitivity = %.2f\n"
         "; How far the camera lags her movement, 0 (rigid)..0.8.\n"
@@ -1627,12 +1643,13 @@ std::string BuildCameraSection()
         "stick_pitch_speed = %.2f\n"
         "; Vertical offset from the original point of interest.\n"
         "target_height = %.2f\n",
-        c->over_shoulder, c->side_left, c->collision, c->auto_follow,
+        c->over_shoulder, c->first_person, c->side_left, c->collision, c->auto_follow,
         c->invert_y,
         c->scare_camera == REIPAN_OTS_SCARE_ORIGINAL ? "original"
             : c->scare_camera == REIPAN_OTS_SCARE_OFF ? "off" : "guided",
         (double)c->distance, (double)c->height, (double)c->side,
-        (double)c->fov, (double)c->sensitivity, (double)c->smoothing,
+        (double)c->fov, (double)c->first_person_fov, (double)c->sensitivity,
+        (double)c->smoothing,
         c->quick_turn, c->l3_run, c->turn_speed_deg, c->rest_pitch_deg,
         c->stick_yaw_speed, c->stick_pitch_speed, c->target_height);
     return text;
@@ -1723,6 +1740,17 @@ std::string BuildRumbleSection()
     return text;
 }
 
+/* [game]. */
+std::string BuildGameSection()
+{
+    return std::string(
+               "\n[game]\n"
+               "; 1 keeps a small map of the rooms around the player in the corner of\n"
+               ";   the screen during play. The original has none.\n"
+               "minimap = ") +
+           (reipan_config.minimap != 0 ? "1\n" : "0\n");
+}
+
 } // namespace
 
 int ReiPan_ConfigSave(void)
@@ -1778,7 +1806,7 @@ int ReiPan_ConfigSave(void)
     }
     const std::string input_section = BuildInputSection();
     const std::string camera_section = BuildCameraSection() + BuildMouseSection() +
-        BuildGyroSection() + BuildRumbleSection() +
+        BuildGyroSection() + BuildRumbleSection() + BuildGameSection() +
         "\n[overlay]\n"
 #ifdef REIPAN_SLPS_25544_CHS
         "; F1 changes the debug menu for the current session.\n"
@@ -2179,6 +2207,7 @@ void ReiPan_ConfigApply(void)
     const ReiPan_ConfigCamera  *c = &reipan_config.camera;
     ReiPan_OverShoulderSettings ots;
     ots.enabled = c->over_shoulder;
+    ots.first_person = c->first_person;
     ots.side_left = c->side_left;
     ots.collision = c->collision;
     ots.auto_follow = c->auto_follow;
@@ -2188,6 +2217,7 @@ void ReiPan_ConfigApply(void)
     ots.height = c->height;
     ots.side = c->side;
     ots.fov_deg = c->fov;
+    ots.first_person_fov = c->first_person_fov;
     ots.sensitivity = c->sensitivity;
     ots.smoothing = c->smoothing;
     ots.quick_turn = c->quick_turn;
@@ -2248,6 +2278,7 @@ int ReiPan_ConfigRestorePortDefaults(void)
     reipan_config.finder_dpad_mode = kDefaultConfig.finder_dpad_mode;
     reipan_config.left_stick_deadzone = kDefaultConfig.left_stick_deadzone;
     reipan_config.right_stick_deadzone = kDefaultConfig.right_stick_deadzone;
+    reipan_config.minimap = kDefaultConfig.minimap;
     ReiPan_ConfigApply();
     return ReiPan_ConfigCaptureAndSave();
 }
@@ -2293,6 +2324,7 @@ void ReiPan_ConfigCapture(void)
     ReiPan_OverShoulderGetSettings(&ots);
     ReiPan_ConfigCamera *c = &reipan_config.camera;
     c->over_shoulder = ots.enabled;
+    c->first_person = ots.first_person;
     c->side_left = ots.side_left;
     c->collision = ots.collision;
     c->auto_follow = ots.auto_follow;
@@ -2302,6 +2334,7 @@ void ReiPan_ConfigCapture(void)
     c->height = ots.height;
     c->side = ots.side;
     c->fov = ots.fov_deg;
+    c->first_person_fov = ots.first_person_fov;
     c->sensitivity = ots.sensitivity;
     c->smoothing = ots.smoothing;
     c->quick_turn = ots.quick_turn;

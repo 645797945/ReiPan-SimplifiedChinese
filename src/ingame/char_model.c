@@ -39,6 +39,7 @@
 #include "ingame/map/foot_se.h"         // FootSePlayFloor, FootSePlayId
 #include "ingame/photo/n_plyr_camera.h" // PLYR_CAMERA_WRK, PlyrCameraSetLight, PlyrCameraGetLightWrk
 #include "ingame/plyr/player.h"         // PLYR_WRK, GetPlyrAreaNo, PlyrGetCurNo, PlyrLookCtrl
+#include "reipan/gameplay/reipan_over_shoulder.h"   // PC: ReiPan_FirstPersonView, the torch
 #include "ingame/sound/snd_ctrl.h"      // SndSePlay
 #include "main/gphase.h"                // GetGPhaseCtrl
 #include "reipan/reipan_memory.h"       // ReiPan_GetHostPointer
@@ -1198,6 +1199,15 @@ void CharPlayerModel::UpdateLight(int look)
             {
                 pitch    = plyr->finder_pitch;
                 yaw      = plyr->rot[1];
+                dir_up   = 1.8f;
+                dir_dist = 8.0f;
+                pos_dist = -5.2f;
+                pos_up   = -0.92f;
+                goto lights;
+            }
+            if (ReiPan_FirstPersonView(&pitch, &yaw))
+            {
+                // PC: her own eyes' view, lit as the viewfinder is.
                 dir_up   = 1.8f;
                 dir_dist = 8.0f;
                 pos_dist = -5.2f;

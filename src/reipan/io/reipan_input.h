@@ -39,7 +39,20 @@ enum
     REIPAN_SRC_NONE = 0,
     REIPAN_SRC_KEY,        // `code` is an SDL scancode
     REIPAN_SRC_PAD_BUTTON, // `code` is an SDL_GamepadButton
-    REIPAN_SRC_PAD_AXIS    // `code` is an SDL_GamepadAxis; see dir/threshold
+    REIPAN_SRC_PAD_AXIS,   // `code` is an SDL_GamepadAxis; see dir/threshold
+    REIPAN_SRC_MOUSE_BUTTON, // `code` is an SDL mouse button, 1 (left) .. 5 (x2)
+    REIPAN_SRC_MOUSE_WHEEL   // `code` is one of REIPAN_WHEEL_*
+};
+
+// Wheel directions, as REIPAN_SRC_MOUSE_WHEEL codes.  A wheel has no "held":
+// each notch reads as down for one update and up for the next, so a flick is
+// that many presses.
+enum
+{
+    REIPAN_WHEEL_UP = 1,
+    REIPAN_WHEEL_DOWN,
+    REIPAN_WHEEL_LEFT,
+    REIPAN_WHEEL_RIGHT
 };
 
 typedef struct ReiPan_InputSource
@@ -197,6 +210,11 @@ int  ReiPan_InputSetButtonBinding(int button, const ReiPan_InputButtonBinding *i
 int  ReiPan_InputGetStickBinding(int stick, ReiPan_InputStickBinding *out);
 int  ReiPan_InputSetStickBinding(int stick, const ReiPan_InputStickBinding *in);
 
+// 1 if any button or stick direction answers to this source.  The mouse's
+// controls in play (reipan_game_mouse.h) leave alone what is bound here: a
+// button bound does only what it is bound to.
+int ReiPan_InputSourceBound(int kind, int code);
+
 // Restore every binding to the built-in defaults.
 void ReiPan_InputResetBindings(void);
 void ReiPan_InputResetKeyboardBindings(void);
@@ -245,7 +263,8 @@ int ReiPan_InputBindingsAreDefault(void);
 // Text form, for the settings file and the rebinding UI.  The grammar is
 // "key:<scancode name>", "pad:<button name>" and "axis+:<axis name>" /
 // "axis-:<axis name>", using SDL's own names so the file stays hand-editable;
-// a non-default threshold is appended as "@<n>".  ToString returns the number
+// a non-default threshold is appended as "@<n>".  The mouse adds
+// "mouse:left|middle|right|x1|x2" and "wheel:up|down|left|right".  ToString returns the number
 // of characters written (0 on failure); FromString returns non-zero on a
 // recognised source and leaves `out` untouched otherwise, so an unknown name in
 // a settings file is skipped rather than clearing the binding.

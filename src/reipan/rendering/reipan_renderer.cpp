@@ -1151,6 +1151,25 @@ float g_shadow_saved_projection[16];
 bool g_shadow_saved_camera_valid;
 SDL_GPUBuffer *g_vertex_buffer;
 Uint32 g_vertex_buffer_size;
+/* The transfer buffers the per-frame streams go through (UploadStream()). */
+struct StreamTransfer
+{
+    SDL_GPUTransferBuffer *buffer = nullptr;
+    Uint32 size = 0;
+};
+StreamTransfer g_vertex_transfer;
+StreamTransfer g_mesh_colour_transfer;
+StreamTransfer g_animated_mesh_transfer;
+
+void ReleaseStream(StreamTransfer &stream)
+{
+    if (g_device != nullptr && stream.buffer != nullptr)
+    {
+        SDL_ReleaseGPUTransferBuffer(g_device, stream.buffer);
+    }
+    stream = {};
+}
+
 SDL_GPUBuffer *g_mesh_colour_buffer;
 Uint32 g_mesh_colour_buffer_size;
 SDL_GPUBuffer *g_animated_mesh_buffer;
@@ -3680,6 +3699,9 @@ void ShutdownMeshCache()
     ReleaseMeshArena(g_mesh_vertex_arena);
     ReleaseMeshArena(g_mesh_index_arena);
     g_mesh_cache_available = false;
+    ReleaseStream(g_vertex_transfer);
+    ReleaseStream(g_mesh_colour_transfer);
+    ReleaseStream(g_animated_mesh_transfer);
     if (g_device != nullptr && g_mesh_colour_buffer != nullptr)
     {
         SDL_ReleaseGPUBuffer(g_device, g_mesh_colour_buffer);
@@ -8005,6 +8027,67 @@ TextureEntry *GetFontTexture(int bank, const sceGsTex0 *tex0)
     return entry;
 }
 
+/*
+ * Copy a per-frame stream into its GPU buffer, through a transfer buffer that
+ * is kept from one upload to the next.  Making one costs about a millisecond
+ * however little it carries, and there are up to three streams a present.
+ * Mapping and uploading cycle, so a copy the GPU has yet to read is never
+ * written over.
+ */
+bool UploadStream(SDL_GPUCommandBuffer *cmd, StreamTransfer &stream,
+                  SDL_GPUBuffer *target, const void *data, Uint32 byte_count,
+                  const char *what)
+{
+    if (stream.buffer == nullptr || stream.size < byte_count)
+    {
+        Uint32 size = 1u << 16;
+        while (size < byte_count && size < (1u << 31))
+        {
+            size *= 2;
+        }
+        SDL_GPUTransferBufferCreateInfo info{};
+        info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        info.size = std::max(size, byte_count);
+        SDL_GPUTransferBuffer *replacement =
+            SDL_CreateGPUTransferBuffer(g_device, &info);
+        if (replacement == nullptr)
+        {
+            SDL_Log("SDL_CreateGPUTransferBuffer(%s): %s", what, SDL_GetError());
+            return false;
+        }
+        if (stream.buffer != nullptr)
+        {
+            SDL_ReleaseGPUTransferBuffer(g_device, stream.buffer);
+        }
+        stream.buffer = replacement;
+        stream.size = info.size;
+    }
+
+    void *mapped = SDL_MapGPUTransferBuffer(g_device, stream.buffer, true);
+    if (mapped == nullptr)
+    {
+        SDL_Log("SDL_MapGPUTransferBuffer(%s): %s", what, SDL_GetError());
+        return false;
+    }
+    std::memcpy(mapped, data, byte_count);
+    SDL_UnmapGPUTransferBuffer(g_device, stream.buffer);
+
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+    if (copy == nullptr)
+    {
+        SDL_Log("SDL_BeginGPUCopyPass(%s): %s", what, SDL_GetError());
+        return false;
+    }
+    SDL_GPUTransferBufferLocation src{};
+    src.transfer_buffer = stream.buffer;
+    SDL_GPUBufferRegion dst{};
+    dst.buffer = target;
+    dst.size = byte_count;
+    SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+    SDL_EndGPUCopyPass(copy);
+    return true;
+}
+
 bool EnsureVertexBuffer(size_t byte_count)
 {
     if (byte_count == 0)
@@ -8056,66 +8139,16 @@ bool EnsureVertexBuffer(size_t byte_count)
     return true;
 }
 
-bool UploadVertexBuffer(SDL_GPUCommandBuffer *cmd,
-                        SDL_GPUTransferBuffer **out_transfer)
+bool UploadVertexBuffer(SDL_GPUCommandBuffer *cmd)
 {
     const size_t byte_count = g_vertices.size() * sizeof(SpriteVertex);
-    if (out_transfer != nullptr)
-    {
-        *out_transfer = nullptr;
-    }
     if (byte_count == 0)
     {
         return true;
     }
-
-    if (!EnsureVertexBuffer(byte_count))
-    {
-        return false;
-    }
-
-    SDL_GPUTransferBufferCreateInfo transfer_info{};
-    transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-    transfer_info.size = (Uint32)byte_count;
-    SDL_GPUTransferBuffer *transfer =
-        SDL_CreateGPUTransferBuffer(g_device, &transfer_info);
-    if (transfer == nullptr)
-    {
-        LogSdlError("SDL_CreateGPUTransferBuffer");
-        return false;
-    }
-
-    void *mapped = SDL_MapGPUTransferBuffer(g_device, transfer, true);
-    if (mapped == nullptr)
-    {
-        LogSdlError("SDL_MapGPUTransferBuffer");
-        SDL_ReleaseGPUTransferBuffer(g_device, transfer);
-        return false;
-    }
-    std::memcpy(mapped, g_vertices.data(), byte_count);
-    SDL_UnmapGPUTransferBuffer(g_device, transfer);
-
-    SDL_GPUTransferBufferLocation src{};
-    src.transfer_buffer = transfer;
-    src.offset = 0;
-
-    SDL_GPUBufferRegion dst{};
-    dst.buffer = g_vertex_buffer;
-    dst.offset = 0;
-    dst.size = (Uint32)byte_count;
-
-    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-    SDL_UploadToGPUBuffer(copy, &src, &dst, true);
-    SDL_EndGPUCopyPass(copy);
-    if (out_transfer != nullptr)
-    {
-        *out_transfer = transfer;
-    }
-    else
-    {
-        SDL_ReleaseGPUTransferBuffer(g_device, transfer);
-    }
-    return true;
+    return EnsureVertexBuffer(byte_count) &&
+           UploadStream(cmd, g_vertex_transfer, g_vertex_buffer,
+                        g_vertices.data(), (Uint32)byte_count, "vertices");
 }
 
 bool EnsureMeshColourBuffer(size_t byte_count)
@@ -8352,46 +8385,13 @@ bool UploadMeshColours(SDL_GPUCommandBuffer *cmd, MeshUploadResult &result)
         return false;
     }
 
-    SDL_GPUTransferBufferCreateInfo transfer_info{};
-    transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-    transfer_info.size = (Uint32)colour_bytes;
-    SDL_GPUTransferBuffer *transfer =
-        SDL_CreateGPUTransferBuffer(g_device, &transfer_info);
-    if (transfer == nullptr)
+    if (!UploadStream(cmd, g_mesh_colour_transfer, g_mesh_colour_buffer,
+                      g_mesh_colours.data(), (Uint32)colour_bytes,
+                      "mesh colours"))
     {
-        LogSdlError("SDL_CreateGPUTransferBuffer(mesh colours)");
         return false;
     }
-
-    void *mapped = SDL_MapGPUTransferBuffer(g_device, transfer, true);
-    if (mapped == nullptr)
-    {
-        LogSdlError("SDL_MapGPUTransferBuffer(mesh colours)");
-        SDL_ReleaseGPUTransferBuffer(g_device, transfer);
-        return false;
-    }
-    std::memcpy(mapped, g_mesh_colours.data(), colour_bytes);
-    SDL_UnmapGPUTransferBuffer(g_device, transfer);
-
-    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-    if (copy == nullptr)
-    {
-        LogSdlError("SDL_BeginGPUCopyPass(mesh colours)");
-        SDL_ReleaseGPUTransferBuffer(g_device, transfer);
-        return false;
-    }
-    SDL_GPUTransferBufferLocation src{};
-    src.transfer_buffer = transfer;
-    src.offset = 0;
-    SDL_GPUBufferRegion dst{};
-    dst.buffer = g_mesh_colour_buffer;
-    dst.offset = 0;
-    dst.size = (Uint32)colour_bytes;
-    SDL_UploadToGPUBuffer(copy, &src, &dst, true);
-    SDL_EndGPUCopyPass(copy);
-
     result.colour_bytes = colour_bytes;
-    result.transfers.push_back(transfer);
     return true;
 }
 
@@ -8410,46 +8410,13 @@ bool UploadAnimatedMeshVertices(SDL_GPUCommandBuffer *cmd,
         return false;
     }
 
-    SDL_GPUTransferBufferCreateInfo transfer_info{};
-    transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-    transfer_info.size = (Uint32)byte_count;
-    SDL_GPUTransferBuffer *transfer =
-        SDL_CreateGPUTransferBuffer(g_device, &transfer_info);
-    if (transfer == nullptr)
+    if (!UploadStream(cmd, g_animated_mesh_transfer, g_animated_mesh_buffer,
+                      g_animated_mesh_vertices_stream.data(), (Uint32)byte_count,
+                      "animated meshes"))
     {
-        LogSdlError("SDL_CreateGPUTransferBuffer(animated meshes)");
         return false;
     }
-
-    void *mapped = SDL_MapGPUTransferBuffer(g_device, transfer, true);
-    if (mapped == nullptr)
-    {
-        LogSdlError("SDL_MapGPUTransferBuffer(animated meshes)");
-        SDL_ReleaseGPUTransferBuffer(g_device, transfer);
-        return false;
-    }
-    std::memcpy(mapped, g_animated_mesh_vertices_stream.data(), byte_count);
-    SDL_UnmapGPUTransferBuffer(g_device, transfer);
-
-    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-    if (copy == nullptr)
-    {
-        LogSdlError("SDL_BeginGPUCopyPass(animated meshes)");
-        SDL_ReleaseGPUTransferBuffer(g_device, transfer);
-        return false;
-    }
-    SDL_GPUTransferBufferLocation src{};
-    src.transfer_buffer = transfer;
-    src.offset = 0;
-    SDL_GPUBufferRegion dst{};
-    dst.buffer = g_animated_mesh_buffer;
-    dst.offset = 0;
-    dst.size = (Uint32)byte_count;
-    SDL_UploadToGPUBuffer(copy, &src, &dst, true);
-    SDL_EndGPUCopyPass(copy);
-
     result.animated_bytes = byte_count;
-    result.transfers.push_back(transfer);
     return true;
 }
 
@@ -12744,7 +12711,6 @@ void RecordCopyOnlyUploads(SDL_GPUCommandBuffer *cmd, const char *submit_label)
 void UploadFrameResources(SDL_GPUCommandBuffer *cmd,
                           TextureUploadResult *texture_upload,
                           MeshUploadResult *mesh_upload,
-                          SDL_GPUTransferBuffer **vertex_transfer,
                           float geometry_t)
 {
     const uint64_t upload_start =
@@ -12821,7 +12787,7 @@ void UploadFrameResources(SDL_GPUCommandBuffer *cmd,
     /* Last, and after the conversion: the blend writes positions into
      * g_vertices and the upload has to carry them. */
     ApplyGeometryVertexBlend(geometry_t);
-    const bool vertices_uploaded = UploadVertexBuffer(cmd, vertex_transfer);
+    const bool vertices_uploaded = UploadVertexBuffer(cmd);
     ReiPan_ProfilerEndPhase(REIPAN_PROFILE_RENDERER_UPLOAD, upload_start);
 
     g_frame_upload.valid = true;
@@ -13544,11 +13510,9 @@ bool PresentFrame(bool repeat, float geometry_t = -1.0f, bool visibility = false
      * below a no-op without a second copy of the tail. */
     TextureUploadResult texture_upload;
     MeshUploadResult mesh_upload;
-    SDL_GPUTransferBuffer *vertex_transfer = nullptr;
     if (!repeat)
     {
-        UploadFrameResources(cmd, &texture_upload, &mesh_upload,
-                             &vertex_transfer, geometry_t);
+        UploadFrameResources(cmd, &texture_upload, &mesh_upload, geometry_t);
     }
     else if (geometry_t >= 0.0f && g_geo_vertices_valid)
     {
@@ -13558,7 +13522,7 @@ bool PresentFrame(bool repeat, float geometry_t = -1.0f, bool visibility = false
         const uint64_t upload_start =
             ReiPan_ProfilerBeginPhase(REIPAN_PROFILE_RENDERER_UPLOAD);
         ApplyGeometryVertexBlend(geometry_t);
-        const bool uploaded = UploadVertexBuffer(cmd, &vertex_transfer);
+        const bool uploaded = UploadVertexBuffer(cmd);
         ReiPan_ProfilerEndPhase(REIPAN_PROFILE_RENDERER_UPLOAD, upload_start);
         if (!uploaded)
         {
@@ -13566,10 +13530,6 @@ bool PresentFrame(bool repeat, float geometry_t = -1.0f, bool visibility = false
              * pose the previous present left in the buffer.  Drop the extra
              * instead -- one fewer in-between costs nothing. */
             SDL_CancelGPUCommandBuffer(cmd);
-            if (vertex_transfer != nullptr)
-            {
-                SDL_ReleaseGPUTransferBuffer(g_device, vertex_transfer);
-            }
             return false;
         }
     }
@@ -13624,10 +13584,6 @@ bool PresentFrame(bool repeat, float geometry_t = -1.0f, bool visibility = false
         {
             g_screen_mirror_valid = true;
         }
-    }
-    if (vertex_transfer != nullptr)
-    {
-        SDL_ReleaseGPUTransferBuffer(g_device, vertex_transfer);
     }
     for (SDL_GPUTransferBuffer *transfer : texture_upload.transfers)
     {

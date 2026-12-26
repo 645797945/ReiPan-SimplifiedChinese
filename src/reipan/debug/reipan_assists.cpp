@@ -27,7 +27,14 @@ constexpr int   kNormal          = 1;   // the difficulty the clear is put on
 constexpr short kPhaseStoryStart = 29;
 
 bool g_unlock_all;
+bool g_fast_move;
 bool g_env_done;
+
+bool EnvOn(const char *name)
+{
+    const char *env = std::getenv(name);
+    return env != nullptr && *env != '\0' && std::strcmp(env, "0") != 0;
+}
 
 // What StartMenuOptionApplyBought gives for the bought lens entries (slots
 // 26..32): camera functions 5..8, and lenses 2, 3 and 5 for players 0 and 2.
@@ -111,10 +118,13 @@ void ReiPan_AssistsFrame(void)
     if (!g_env_done)
     {
         g_env_done = true;
-        const char *env = std::getenv("REIPAN_UNLOCK_ALL");
-        if (env != nullptr && *env != '\0' && std::strcmp(env, "0") != 0)
+        if (EnvOn("REIPAN_UNLOCK_ALL"))
         {
             ReiPan_AssistsSetUnlockAll(1);
+        }
+        if (EnvOn("REIPAN_FAST_MOVE"))
+        {
+            ReiPan_AssistsSetFastMove(1);
         }
     }
     if (g_unlock_all)
@@ -136,4 +146,19 @@ void ReiPan_AssistsSetUnlockAll(int on)
     }
     g_unlock_all = on != 0;
     ReiPan_LogPrintf("[assists] unlock everything %s\n", g_unlock_all ? "on" : "off");
+}
+
+int ReiPan_AssistsFastMove(void)
+{
+    return g_fast_move;
+}
+
+void ReiPan_AssistsSetFastMove(int on)
+{
+    if (g_fast_move == (on != 0))
+    {
+        return;
+    }
+    g_fast_move = on != 0;
+    ReiPan_LogPrintf("[assists] fast movement %s\n", g_fast_move ? "on" : "off");
 }

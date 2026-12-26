@@ -53,7 +53,8 @@
 #include "system/pad/pad_ctrl.h"        // CheckPadNowPlaySe, CheckPadTrgPlaySe, pad_key
 #include "ingame/story_menu.h"  // IsLockTblOn
 #include "ingame/ingame_effect.h"     // IgEffectPlyrPutSet / IgEffectPlyrPutDelete (the player map-put)
-#include "reipan/gameplay/reipan_over_shoulder.h"   // PC: the over-the-shoulder camera
+#include "reipan/debug/reipan_assists.h"            // PC: ReiPan_AssistsFastMove
+#include "reipan/gameplay/reipan_over_shoulder.h"   // PC: the over-the-shoulder camera, the first-person view
 #include "reipan/io/reipan_game_mouse.h"   // PC: the mouse aims the Camera Obscura
 #include "reipan/io/reipan_gyro.h"         // PC: and so does a gamepad's gyro
 
@@ -795,7 +796,10 @@ void PlyrMdlDraw(PLYR_WRK *plyr, u_int pass)
 
     after = PlyrAcsIsNot2(PlyrGetCurNo(), plyr->acs);
     sub   = pass & 0x200;
-    if (after == 0 && IsLockTblOn(6) == 0 && plyr->acs != 0
+    // PC: the first-person view, or the over-the-shoulder camera inside her
+    // shoulder, leaves her out as the viewfinder does.
+    const int hide = sub == 0 && ReiPan_OverShoulderHidePlayer();
+    if (after == 0 && IsLockTblOn(6) == 0 && plyr->acs != 0 && !hide
         && ((plyr->flags & PLYR_FLG_800000) == 0 || sub != 0))
     {
         plyr->acs_mdl[3]->UpdateMatrix();
@@ -804,7 +808,7 @@ void PlyrMdlDraw(PLYR_WRK *plyr, u_int pass)
 
     if (PlyrMdlDrawAble())
     {
-        if ((plyr->flags & PLYR_FLG_800000) != 0 ? sub != 0 : (ingame_wrk.plyr_wrk->_0e0 & 1) == 0)
+        if (!hide && ((plyr->flags & PLYR_FLG_800000) != 0 ? sub != 0 : (ingame_wrk.plyr_wrk->_0e0 & 1) == 0))
             plyr->mdl->DrawMdl();
         else
             plyr->mdl->DrawMdlPre();    // FF3: vtable +0x20 (CharPlayerModel 0x146038)
@@ -824,7 +828,7 @@ void PlyrMdlDraw(PLYR_WRK *plyr, u_int pass)
         }
         if (!draw && (a == 0x82 || a == 0x98 || (sub != 0 && (u_int)(a - 0x18) < 5) || a == 0x95))
             draw = 1;
-        if (draw)
+        if (draw && !hide)
         {
             plyr->acs_mdl[idx]->UpdateMatrix();
             plyr->acs_mdl[idx]->DrawMdl();
@@ -834,13 +838,13 @@ void PlyrMdlDraw(PLYR_WRK *plyr, u_int pass)
     if (sub == 0)
         PlyrAcsFadeCtrl(0);
     if ((plyr->flags & PLYR_FLG_800000) == 0 && (ingame_wrk.plyr_wrk->_0e0 & 1) == 0
-        && (plyr->flags & 0x8000) != 0 && IsLockTblOn(6) == 0)
+        && (plyr->flags & 0x8000) != 0 && IsLockTblOn(6) == 0 && !hide)
     {
         plyr->acs_mdl[0]->UpdateMatrix();
         plyr->acs_mdl[0]->DrawMdl();
     }
 
-    if (after != 0 && IsLockTblOn(6) == 0 && plyr->acs != 0
+    if (after != 0 && IsLockTblOn(6) == 0 && plyr->acs != 0 && !hide
         && ((plyr->flags & PLYR_FLG_800000) == 0 || sub != 0))
     {
         plyr->acs_mdl[3]->UpdateMatrix();
@@ -1399,6 +1403,14 @@ float PlyrGetMapObjDir(RCB_OBJ **obj0, RCB_OBJ **obj1)
 }
 
 // ──────────────────────────────────────────────────────────────────────
+// PC: the way she walks, off her facing (0 but in the first-person view).
+
+static float PlyrFirstPersonHeading(void)
+{
+    return ReiPan_FirstPersonWalks() ? ingame_wrk.plyr_wrk->move_rot[1] : 0.0f;
+}
+
+// ──────────────────────────────────────────────────────────────────────
 // PlyrAnimeCtrl: on a direction object (or keeping the last one's facing)
 // the player's facing against it gives flags2 0x10 (along, within 65
 // degrees), 0x20 (against, beyond 115) or 0x200 (across); the bits 0x40 /
@@ -1426,7 +1438,8 @@ int PlyrMapDirAnimeCtrl(void)
         dir = ingame_wrk.plyr_wrk->mapobj_dir;
 
     ingame_wrk.plyr_wrk->flags2 &= ~(u_long)0x230;
-    rel = dir - ingame_wrk.plyr_wrk->rot[1];
+    // PC: up or down by the way she walks, which first person parts from her facing.
+    rel = dir - (ingame_wrk.plyr_wrk->rot[1] + PlyrFirstPersonHeading());
     RotLimitChk(&rel);
     rel = (rel * 180.0f) / 3.14159274f;
     if ((-180.0f <= rel && rel < -115.0f) || (115.0f < rel && rel <= 180.0f))
@@ -1626,6 +1639,46 @@ void PlyrMoveDirCtrl(void)
         PlyrMapCamChgClear();
     if (0.0f < plyr->ease_time)
         plyr->ease_time = 0.0f;
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// PC: PlyrNormalCtrl under the first-person view, whatever the control option
+// says (not in FF3). She faces where the view looks and the left stick steps
+// relative to that: the walk or run carries on forward and move_rot[1] turns
+// its move, as in the viewfinder. After the stick is let go the heading stays
+// until the stop's last step has ended -- its motion moves her for some ten
+// frames after flags2 says she stands, with a frame of none between the two --
+// and the run button alone goes forward.
+
+void PlyrFirstPersonMoveCtrl(void)
+{
+    PLYR_WRK *plyr  = ingame_wrk.plyr_wrk;
+    int       still = (plyr->flags2 & 3) == 0 && plyr->move_last[0] == 0.0f && plyr->move_last[2] == 0.0f
+                      && plyr->move_old[0] == 0.0f && plyr->move_old[2] == 0.0f;
+    float     ang   = 10.0f;
+    float     t;
+    int       stick_run;
+
+    t = plyr->_20c - 1.0f;
+    plyr->_20c = (t < 0.0f) ? 0.0f : t;
+
+    // a turn or an ease started under another camera
+    plyr->flags2 &= ~(u_long)0x403fc00;
+    plyr->ease_time = 0.0f;
+    if ((plyr->flags2 & 0x80000) != 0)
+        PlyrMapCamChgClear();
+
+    if (plyr->mode != PLYR_MODE_11)
+        ang = PlyrGetStickAngle();
+    stick_run = ReiPan_OverShoulderMovement(ang);
+    ReiPan_FirstPersonLook(ang != 10.0f);
+    PlyrMoveSpeedCtrl(ang, stick_run);
+
+    if (ang != 10.0f)
+        plyr->move_rot[1] = ang;
+    else if (still || plyr->move_rot[1] == 10.0f)
+        plyr->move_rot[1] = 0.0f;
+    plyr->rot_target[1] = plyr->rot[1];
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2099,7 +2152,8 @@ void PlyrMoveUpdate(void)
 
     static_cast<GameAnimeModel *>(ingame_wrk.plyr_wrk->mdl)->SetAnimeSpeed(step);
     PlyrMotMoveGet();
-    if ((ingame_wrk.plyr_wrk->flags & (PLYR_FLG_800000 | PLYR_FLG_8000000)) != 0 && plyr->move_rot[1] != 10.0f)
+    if (((ingame_wrk.plyr_wrk->flags & (PLYR_FLG_800000 | PLYR_FLG_8000000)) != 0 || ReiPan_FirstPersonWalks())
+        && plyr->move_rot[1] != 10.0f)
         RotVectorZXY(plyr->move, plyr->move, plyr->move_rot);
 
     sceVu0ScaleVector(plyr->turn, plyr->turn, step);
@@ -2124,6 +2178,18 @@ void PlyrMoveUpdate(void)
         sceVu0CopyVector(plyr->pos, plyr->pos_old);
         sceVu0CopyVector(plyr->move_last, plyr->move_old);
         PlyrMapPosUpdate();
+    }
+    else if (ReiPan_AssistsFastMove() && ingame_wrk.plyr_wrk->mode == PLYR_MODE_NORMAL
+             && (ingame_wrk.plyr_wrk->flags & (PLYR_FLG_HOLD | PLYR_FLG_PZL)) == 0)
+    {
+        // PC: the Assists menu's Fast movement. The frame's move again, each
+        // time against the walls, so none is stepped through.
+        for (int i = 1; i < REIPAN_FAST_MOVE_RATE; i++)
+        {
+            sceVu0CopyVector(plyr->pos_old, plyr->pos);
+            sceVu0AddVector(plyr->pos, plyr->pos, plyr->move);
+            PlyrMapPosUpdate();
+        }
     }
 
     // FF3: v - v for each

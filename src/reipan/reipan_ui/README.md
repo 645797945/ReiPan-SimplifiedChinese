@@ -20,6 +20,9 @@ document and handles its events:
 - `reipan_rml_pause.cpp` -- the in-game pause screen: Continue, Options,
   Quit, in place of the layout menu `ingame/pause/prg/pause.c` starts.
   Options opens the options screen over it.
+- `reipan_rml_minimap.cpp` -- the minimap: the rooms round the player in the top
+  right corner during play, from the game's own map. Off unless turned on in
+  Options > Game (`[game] minimap`); it takes no input.
 - `reipan_rml_options.cpp` -- the options screen: the game's own settings
   (`OPTION_DAT`) and the port's (`reipan.ini`) in sections, in place of
   phase 7's screens, from the pause and from the title menu. From the pause,
