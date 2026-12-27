@@ -23,7 +23,7 @@
 #include "ingame/plyr/plyr_sub.h"
 
 #include "ingame/plyr/plyr_gauge.h"       // PlyrGaugeTimeStep, PlyrGaugeSeStop
-#include "reipan/reipan_config.h"        // reipan_config.move_speed
+#include "reipan/reipan_config.h"        // reipan_config.ladder_speed
 #include "common/cpp_heap.h"            // operator_new, operator_delete
 #include "common/vu0math.h"             // GetTrgtRot, RotLimitChk, RotVectorZXY, g3dAtan2f, Vu0Sinf / Cosf
 #include "ingame/event/prg/ev_ladder.h"  // GetLadderList, LadderList::GetData
@@ -1502,6 +1502,18 @@ int PlyrMapDirAnimeCtrl(void)
             ingame_wrk.plyr_wrk->flags2 = f2 & ~(u_long)0x140;
     }
 
+    /* PC: on beams, roof tiles and other direction objects the original
+     * forces slow side-step anime 0x26..0x3d even while the run button is
+     * held. Let the run state (flags2 bit 0) fall through to PlyrAnimeCtrl
+     * so the normal run pose 0x15/0x14 is used, just like on stairs. */
+    if ((ingame_wrk.plyr_wrk->flags2 & 1) != 0 && IsLockTblOn(5) == 0
+        && (ingame_wrk.plyr_wrk->flags2 & 0x3c00000) == 0)
+    {
+        ingame_wrk.plyr_wrk->flags2 &= ~(u_long)0x3f0;
+        static_cast<CharPlayerModel *>(ingame_wrk.plyr_wrk->mdl)->foot_ik = 1;
+        return 0;
+    }
+
     anime = PlyrDirAnimeNo();
     if (anime != -1)
         SetPlyrAnime((u_char)anime, 0xff, 0xff, 0xff, 1, 0.0f);
@@ -2151,16 +2163,13 @@ void PlyrMoveUpdate(void)
     PLYR_WRK *plyr = ingame_wrk.plyr_wrk;
     float     step = PlyrGaugeTimeStep(GetAlbumSaveDisp());
 
-    /* PC: one live multiplier for every on-foot movement: walking, running,
-     * stairs up/down, ladders up/down, beams and roof tiles. Scaling step
-     * here drives SetAnimeSpeed, the motion's root move (PlyrMotMoveGet),
-     * CheckPlyrAnimeEnd (ladder rungs) and turns together, so feet stay in
-     * sync with the geometry. Damage, cutscenes and doors keep their timing. */
-    if (reipan_config.move_speed > 1.0f &&
-        (plyr->mode == PLYR_MODE_NORMAL || plyr->mode == PLYR_MODE_5) &&
-        (plyr->flags & PLYR_FLG_HOLD) == 0 &&
-        (plyr->mode == PLYR_MODE_5 || (plyr->flags2 & 0xf) != 0))
-        step *= reipan_config.move_speed;
+    /* PC: ladders (mode 5) have their own climb animations 0x60 / 0x63 and
+     * no run pose; scaling step here speeds the animation, root move and
+     * CheckPlyrAnimeEnd rung counter together. Walking, running, stairs,
+     * beams and roof tiles keep their original timing and use the run pose
+     * instead (see plyr_anime_move_tbl / PlyrMapDirAnimeCtrl). */
+    if (reipan_config.ladder_speed > 1.0f && plyr->mode == PLYR_MODE_5)
+        step *= reipan_config.ladder_speed;
 
     static_cast<GameAnimeModel *>(ingame_wrk.plyr_wrk->mdl)->SetAnimeSpeed(step);
     PlyrMotMoveGet();

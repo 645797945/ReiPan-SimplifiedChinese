@@ -297,7 +297,7 @@ typedef struct ReiPan_Config
     int left_stick_deadzone;  /* Physical stick radius in percent, [input] */
     int right_stick_deadzone;
     int minimap;             /* the rooms round the player, in play, [game] */
-    float move_speed;        /* walking / stairs / ladder speed multiplier, [game] */
+    float ladder_speed;      /* climb speed multiplier on ladders (mode 5), [game] */
 } ReiPan_Config;
 
 #define REIPAN_STICK_DEADZONE_MAX 50

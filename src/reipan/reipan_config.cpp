@@ -208,7 +208,7 @@ static constexpr ReiPan_Config kDefaultConfig = {
     /* .left_stick_deadzone = */ 0,
     /* .right_stick_deadzone = */ 0,
     /* .minimap             = */ 0,
-    /* .move_speed          = */ 1.5f,
+    /* .ladder_speed          = */ 1.6f,
 };
 
 ReiPan_Config reipan_config = kDefaultConfig;
@@ -1550,9 +1550,9 @@ static void ConfigLoadOnce(void)
     ReadInt("input", "right_stick_deadzone", &reipan_config.right_stick_deadzone);
     ReadInt("game", "minimap", &reipan_config.minimap);
     reipan_config.minimap = reipan_config.minimap != 0;
-    ReadFloat("game", "move_speed", &reipan_config.move_speed);
-    reipan_config.move_speed =
-        std::clamp(reipan_config.move_speed, 1.0f, 2.5f);
+    ReadFloat("game", "ladder_speed", &reipan_config.ladder_speed);
+    reipan_config.ladder_speed =
+        std::clamp(reipan_config.ladder_speed, 1.0f, 2.5f);
     reipan_config.left_stick_deadzone =
         std::clamp(reipan_config.left_stick_deadzone, 0, REIPAN_STICK_DEADZONE_MAX);
     reipan_config.right_stick_deadzone =
@@ -1753,11 +1753,12 @@ std::string BuildGameSection()
                ";   the screen during play. The original has none.\n"
                "minimap = ") +
            (reipan_config.minimap != 0 ? "1\n" : "0\n") +
-           "\n; Speed multiplier for walking, running, stairs (up and down),\n"
-           ";   ladders, beams and roof tiles. 1.0 is the original, up to\n"
-           ";   2.5. Also adjustable live in the in-game Game options menu.\n"
-           "move_speed = " +
-           std::to_string(reipan_config.move_speed) + "\n";
+           "\n; Climb speed multiplier on ladders (up and down). Stairs, beams\n"
+           ";   and roof tiles use the normal run pose when the run button is\n"
+           ";   held. 1.0 is the original, up to 2.5. Also adjustable live in\n"
+           ";   the in-game Game options menu.\n"
+           "ladder_speed = " +
+           std::to_string(reipan_config.ladder_speed) + "\n";
 }
 
 } // namespace
@@ -2288,7 +2289,7 @@ int ReiPan_ConfigRestorePortDefaults(void)
     reipan_config.left_stick_deadzone = kDefaultConfig.left_stick_deadzone;
     reipan_config.right_stick_deadzone = kDefaultConfig.right_stick_deadzone;
     reipan_config.minimap = kDefaultConfig.minimap;
-    reipan_config.move_speed = kDefaultConfig.move_speed;
+    reipan_config.ladder_speed = kDefaultConfig.ladder_speed;
     ReiPan_ConfigApply();
     return ReiPan_ConfigCaptureAndSave();
 }

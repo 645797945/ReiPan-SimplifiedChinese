@@ -413,12 +413,12 @@ Page GamePage()
             ReiPan_ConfigSave();
         }));
     rows.push_back(Slider(
-        "Movement speed",
-        Fixed("Speed of walking, running, stairs up/down, ladders, beams and roof tiles. 1.00x is the original."),
+        "Ladder speed",
+        Fixed("Climb speed on ladders, up and down. Stairs, beams and roof tiles run normally when the run button is held."),
         1.0f, 2.5f, 0.05f,
-        [] { return reipan_config.move_speed; },
+        [] { return reipan_config.ladder_speed; },
         [](float value) {
-            reipan_config.move_speed = std::clamp(value, 1.0f, 2.5f);
+            reipan_config.ladder_speed = std::clamp(value, 1.0f, 2.5f);
             ReiPan_ConfigSave();
         },
         [](float value) { return Printf("%.2fx", (double)value); }));
@@ -449,7 +449,7 @@ Page GamePage()
         GameOptions().subtitle = defaults.now.subtitle;
         reipan_config.renderer.hd_fonts = ReiPan_ConfigGetDefaults()->renderer.hd_fonts;
         reipan_config.minimap = ReiPan_ConfigGetDefaults()->minimap;
-        reipan_config.move_speed = ReiPan_ConfigGetDefaults()->move_speed;
+        reipan_config.ladder_speed = ReiPan_ConfigGetDefaults()->ladder_speed;
         ReiPan_ConfigCaptureAndSave();
     }));
     return page;
