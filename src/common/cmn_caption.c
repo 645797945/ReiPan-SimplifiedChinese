@@ -25,6 +25,8 @@
 #include "system/os/eecdvd.h"           // LoadReq
 #include "system/os/sys_heap.h"         // GetSystemHeapWrkP
 #include "system/pad/pad.h"
+#include "system/pad/pad_ctrl.h"
+#include "outgame/option.h"
 
 // One picture of a caption line: a caption_spr index at a screen position.
 struct CAPTION_ITEM                 /* 8 */
@@ -359,6 +361,16 @@ static const CAPTION_LINE caption_line_tbl[CAPTION_LINE_NUM] =    // rdata 0x34f
 };
 
 #ifdef REIPAN_SLPS_25544_CHS
+// Resolve the logical button currently bound to a pad_key_cfg action, so the
+// guide icons follow the selected button layout (including Type D) instead of
+// staying fixed on the Type A L1/R1 and L2/R2 icons.
+static int CmnCaptionActionButton(int action)
+{
+    const signed char cfg = GetOptionWrk()->now.pad_cfg;
+    const int index = (cfg >= 0 && cfg < PAD_KEY_CFG_NUM) ? cfg : 0;
+    return ReiPan_InputButtonForPadMask((unsigned int)pad_key_cfg[index][action]);
+}
+
 // SLPS_255.44 ships no common caption PHF. The native caption line table
 // retains the action and position of each item, while the host supplies its
 // current binding and the localized word in the disc font.
@@ -533,9 +545,25 @@ void CmnCaptionDrawPrompts(int no, int alpha, int handle)
         }
 
         int first = index == 32 ? REIPAN_MENU_R1 : buttons[index][0];
-        const int second = index == 32 ? -1 : buttons[index][1];
+        int second = index == 32 ? -1 : buttons[index][1];
         if (index < 2)
+        {
             first = ReiPan_InputButtonForPadMask(pad_key[index == 0 ? PAD_KEY_OK : PAD_KEY_CANCEL]);
+        }
+        else if (index == 4 && no != 3) /* "Next page" / "Change"; line 3 is L1/R1 floor switch */
+        {
+            first = CmnCaptionActionButton(PAD_KEY_PAGE_PREV);
+            second = CmnCaptionActionButton(PAD_KEY_PAGE_NEXT);
+        }
+        else if (index == 5) /* "Change" (tab) */
+        {
+            first = CmnCaptionActionButton(PAD_KEY_TAB_PREV);
+            second = CmnCaptionActionButton(PAD_KEY_TAB_NEXT);
+        }
+        else if (index == 10) /* "Notebook" */
+        {
+            first = CmnCaptionActionButton(PAD_KEY_MEMO);
+        }
         const int part = second >= 0 ? item.width / 2 : item.width;
         SetFontEnvZ();
         if (index == 6 || index == 7)
