@@ -208,6 +208,7 @@ static constexpr ReiPan_Config kDefaultConfig = {
     /* .left_stick_deadzone = */ 0,
     /* .right_stick_deadzone = */ 0,
     /* .minimap             = */ 0,
+    /* .ladder_down_speed   = */ 1.6f,
 };
 
 ReiPan_Config reipan_config = kDefaultConfig;
@@ -1549,6 +1550,9 @@ static void ConfigLoadOnce(void)
     ReadInt("input", "right_stick_deadzone", &reipan_config.right_stick_deadzone);
     ReadInt("game", "minimap", &reipan_config.minimap);
     reipan_config.minimap = reipan_config.minimap != 0;
+    ReadFloat("game", "ladder_down_speed", &reipan_config.ladder_down_speed);
+    reipan_config.ladder_down_speed =
+        std::clamp(reipan_config.ladder_down_speed, 1.0f, 3.0f);
     reipan_config.left_stick_deadzone =
         std::clamp(reipan_config.left_stick_deadzone, 0, REIPAN_STICK_DEADZONE_MAX);
     reipan_config.right_stick_deadzone =
@@ -1748,7 +1752,11 @@ std::string BuildGameSection()
                "; 1 keeps a small map of the rooms around the player in the corner of\n"
                ";   the screen during play. The original has none.\n"
                "minimap = ") +
-           (reipan_config.minimap != 0 ? "1\n" : "0\n");
+           (reipan_config.minimap != 0 ? "1\n" : "0\n") +
+           "\n; Speed multiplier while climbing down a ladder (1 = original,\n"
+           ";   up to 3). Climbing up, walking and running are unchanged.\n"
+           "ladder_down_speed = " +
+           std::to_string(reipan_config.ladder_down_speed) + "\n";
 }
 
 } // namespace
@@ -2279,6 +2287,7 @@ int ReiPan_ConfigRestorePortDefaults(void)
     reipan_config.left_stick_deadzone = kDefaultConfig.left_stick_deadzone;
     reipan_config.right_stick_deadzone = kDefaultConfig.right_stick_deadzone;
     reipan_config.minimap = kDefaultConfig.minimap;
+    reipan_config.ladder_down_speed = kDefaultConfig.ladder_down_speed;
     ReiPan_ConfigApply();
     return ReiPan_ConfigCaptureAndSave();
 }
