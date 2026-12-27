@@ -108,6 +108,7 @@ struct PendingTextureUpload
     /* For compressed BC7 uploads the source is laid out in 4x4 blocks rather
      * than pixels.  0 means the ordinary tightly packed RGBA8 layout. */
     bool compressed = false;
+    bool hd_pack = false;
     Uint32 source_row_bytes = 0;
     Uint32 source_rows = 0;
     std::vector<unsigned char> rgba;
@@ -1560,6 +1561,7 @@ std::unordered_map<uint32_t, SDL_GPUTexture *> g_hd_gpu_cache;
 std::unordered_map<SDL_GPUTexture *, unsigned char> g_hd_alpha_modes;
 std::unordered_map<uint64_t, Tex0CacheEntry> g_tex0_cache;
 std::vector<PendingTextureUpload> g_pending_texture_uploads;
+unsigned long long g_hd_white_fallback_draws = 0;
 std::unordered_map<MeshCacheKey, MeshCacheEntryPtr, MeshCacheKeyHash>
     g_mesh_cache;
 std::unordered_map<MeshCacheKey, uint64_t, MeshCacheKeyHash>
@@ -6000,6 +6002,7 @@ SDL_GPUTexture *CreatePendingHdTexture(
     pending.width = (Uint32)width;
     pending.height = (Uint32)height;
     pending.compressed = compressed;
+    pending.hd_pack = true;
     if (compressed)
     {
         pending.source_row_bytes = (Uint32)(((width + 3) / 4) * 16);
@@ -6481,10 +6484,12 @@ TextureUploadResult UploadPendingTextures(SDL_GPUCommandBuffer *cmd)
         SDL_EndGPUCopyPass(copy);
         result.transfers.push_back(transfer);
 
-        /* Bound transition work as well as each allocation.  Any remaining
-         * decoded textures stay pending and another copy-only/present command
-         * drains the next chunk on a later logical frame. */
-        break;
+        /* Keep looping until the queue is empty.  Each iteration is a bounded
+         * <=32 MiB transfer buffer / copy pass, but all of them share this one
+         * command buffer and its single submit.  Spreading a cold room's HD
+         * replacements across frames made the first draw of a still-unrecorded
+         * texture fall back to g_white_texture for a frame -- visible as a
+         * brief white flash at doorways. */
     }
     return result;
 }
@@ -6510,46 +6515,47 @@ void FallbackUnrecordedPendingTextures(const TextureUploadResult &result)
     {
         return;
     }
-    if (result.recorded_textures.empty())
-    {
-        for (DrawCommand &draw : g_draws)
-        {
-            for (const PendingTextureUpload &pending :
-                 g_pending_texture_uploads)
-            {
-                if (draw.texture == pending.texture &&
-                    !PendingUploadKeepsPreviousFrame(pending))
-                {
-                    draw.texture = g_white_texture;
-                    draw.texture_width = 1;
-                    draw.texture_height = 1;
-                    break;
-                }
-            }
-        }
-        return;
-    }
     if (result.recorded_textures.size() == g_pending_texture_uploads.size())
     {
         return;
     }
 
+    unsigned int hd_draws = 0;
+    auto white_fallback = [&hd_draws](DrawCommand &draw,
+                                      const PendingTextureUpload &pending) {
+        if (pending.hd_pack) ++hd_draws;
+        draw.texture = g_white_texture;
+        draw.texture_width = 1;
+        draw.texture_height = 1;
+    };
+
     for (DrawCommand &draw : g_draws)
     {
         for (const PendingTextureUpload &pending : g_pending_texture_uploads)
         {
-            if (draw.texture == pending.texture &&
-                !PendingUploadKeepsPreviousFrame(pending) &&
+            if (draw.texture != pending.texture ||
+                PendingUploadKeepsPreviousFrame(pending))
+            {
+                continue;
+            }
+            if (result.recorded_textures.empty() ||
                 std::find(result.recorded_textures.begin(),
                           result.recorded_textures.end(), pending.texture) ==
                     result.recorded_textures.end())
             {
-                draw.texture = g_white_texture;
-                draw.texture_width = 1;
-                draw.texture_height = 1;
+                white_fallback(draw, pending);
                 break;
             }
         }
+    }
+    if (hd_draws != 0)
+    {
+        g_hd_white_fallback_draws += hd_draws;
+        SDL_Log("ReiPan: hdpack: white fallback %u draws this frame, "
+                "%llu cumulative, %zu/%zu pending recorded",
+                hd_draws, g_hd_white_fallback_draws,
+                result.recorded_textures.size(),
+                g_pending_texture_uploads.size());
     }
 }
 
