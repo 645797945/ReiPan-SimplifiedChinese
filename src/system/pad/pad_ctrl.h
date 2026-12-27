@@ -43,7 +43,11 @@ enum PAD_KEY
     PAD_KEY_ZOOM_OUT = 23,                  // 0x32dd64: held, zoom out (PhotoModeZoomCtrl)
     PAD_KEY_ZOOM_IN  = 24,                  // 0x32dd68: held, zoom in (PhotoModeZoomCtrl)
     PAD_KEY_PAUSE  = 25,                    // 0x32dd6c: pause (phase 0x2c)
-    PAD_KEY_NUM    = 26,
+    /* Port-only: the circle button (view/picture switch in documents,
+     * erase in the album).  Type A/B/C keep the original CIRCLE bit;
+     * Type D moves it off B so B stays dedicated to Cancel. */
+    PAD_KEY_CIRCLE = 26,
+    PAD_KEY_NUM    = 27,
 };
 #define PAD_KEY_CFG_NUM 4                   // button layouts (option setting)
 
