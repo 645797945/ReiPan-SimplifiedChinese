@@ -22,7 +22,7 @@
 #include "ingame/plyr/player.h"
 
 #include "ingame/plyr/plyr_gauge.h"       // PlyrGaugeAdd, PlyrGaugeTimeStep
-#include "reipan/reipan_config.h"        // reipan_config.ladder_down_speed
+#include "reipan/reipan_config.h"        // reipan_config.move_speed
 #include "ingame/camera/cam_rail.h"     // CamRailGetCutFlg, CamStanceInit, CamStanceGetTarget
 #include "ingame/candle_ctrl.h"          // GetCandleControl, CandleControl::IsOut
 #include "graphics/effect/effect.h"     // SetEffects, EffectModelKindIsSet, eff_wrk
@@ -265,12 +265,16 @@ int PlayerMain(void)
         PlyrSetB260Mode2();
     PlyrActionCtrl();
     float anime_step = PlyrGaugeTimeStep(GetAlbumSaveDisp());
-    /* Climbing down a ladder is driven by anime 0x63's own clock: scaling its
-     * step scales the animation, its root move and the step counter together,
-     * so the character cannot outrun the ladder rungs. */
-    if (ingame_wrk.plyr_wrk->mode == PLYR_MODE_5 &&
-        ingame_wrk.plyr_wrk->anime_no == 0x63)
-        anime_step *= reipan_config.ladder_down_speed;
+    /* Walking up/down stairs and climbing ladders are driven by the player
+     * model's own clock: scaling the step scales the animation, its root move
+     * and (on ladders) the rung counter together, so feet cannot outrun the
+     * geometry. Applied while moving on foot or on a ladder; cutscenes and
+     * damage reactions keep their original timing. Read live each frame so
+     * changing move_speed in the in-game options menu takes effect at once. */
+    if (reipan_config.move_speed > 1.0f &&
+        (ingame_wrk.plyr_wrk->mode == PLYR_MODE_5 ||
+         (ingame_wrk.plyr_wrk->flags2 & 0xf) != 0))
+        anime_step *= reipan_config.move_speed;
     ingame_wrk.plyr_wrk->mdl_fx->Main(ingame_wrk.plyr_wrk->mdl, anime_step);
     ingame_wrk.plyr_wrk->mdl_fx->GhostCtrl();
     PlyrAnimeCtrl();

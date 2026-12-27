@@ -413,6 +413,16 @@ Page GamePage()
             ReiPan_ConfigSave();
         }));
     rows.push_back(Slider(
+        "Movement speed",
+        Fixed("Speed of walking, going up or down stairs, and climbing ladders. 1.00x is the original."),
+        1.0f, 2.5f, 0.05f,
+        [] { return reipan_config.move_speed; },
+        [](float value) {
+            reipan_config.move_speed = std::clamp(value, 1.0f, 2.5f);
+            ReiPan_ConfigSave();
+        },
+        [](float value) { return Printf("%.2fx", (double)value); }));
+    rows.push_back(Slider(
         "Brightness",
         [] {
             return std::string(UiText(
@@ -439,6 +449,7 @@ Page GamePage()
         GameOptions().subtitle = defaults.now.subtitle;
         reipan_config.renderer.hd_fonts = ReiPan_ConfigGetDefaults()->renderer.hd_fonts;
         reipan_config.minimap = ReiPan_ConfigGetDefaults()->minimap;
+        reipan_config.move_speed = ReiPan_ConfigGetDefaults()->move_speed;
         ReiPan_ConfigCaptureAndSave();
     }));
     return page;
