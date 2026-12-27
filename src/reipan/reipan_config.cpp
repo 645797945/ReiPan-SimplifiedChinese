@@ -1753,9 +1753,9 @@ std::string BuildGameSection()
                ";   the screen during play. The original has none.\n"
                "minimap = ") +
            (reipan_config.minimap != 0 ? "1\n" : "0\n") +
-           "\n; Speed multiplier for walking, stairs (up and down) and ladders\n"
-           ";   (up and down). 1.0 is the original, up to 2.5. Also adjustable\n"
-           ";   live in the in-game Game options menu.\n"
+           "\n; Speed multiplier for walking, running, stairs (up and down),\n"
+           ";   ladders, beams and roof tiles. 1.0 is the original, up to\n"
+           ";   2.5. Also adjustable live in the in-game Game options menu.\n"
            "move_speed = " +
            std::to_string(reipan_config.move_speed) + "\n";
 }

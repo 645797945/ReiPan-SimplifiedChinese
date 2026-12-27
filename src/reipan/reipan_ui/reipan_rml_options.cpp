@@ -414,7 +414,7 @@ Page GamePage()
         }));
     rows.push_back(Slider(
         "Movement speed",
-        Fixed("Speed of walking, going up or down stairs, and climbing ladders. 1.00x is the original."),
+        Fixed("Speed of walking, running, stairs up/down, ladders, beams and roof tiles. 1.00x is the original."),
         1.0f, 2.5f, 0.05f,
         [] { return reipan_config.move_speed; },
         [](float value) {

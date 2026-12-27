@@ -23,6 +23,7 @@
 #include "ingame/plyr/plyr_sub.h"
 
 #include "ingame/plyr/plyr_gauge.h"       // PlyrGaugeTimeStep, PlyrGaugeSeStop
+#include "reipan/reipan_config.h"        // reipan_config.move_speed
 #include "common/cpp_heap.h"            // operator_new, operator_delete
 #include "common/vu0math.h"             // GetTrgtRot, RotLimitChk, RotVectorZXY, g3dAtan2f, Vu0Sinf / Cosf
 #include "ingame/event/prg/ev_ladder.h"  // GetLadderList, LadderList::GetData
@@ -2150,6 +2151,17 @@ void PlyrMoveUpdate(void)
     PLYR_WRK *plyr = ingame_wrk.plyr_wrk;
     float     step = PlyrGaugeTimeStep(GetAlbumSaveDisp());
 
+    /* PC: one live multiplier for every on-foot movement: walking, running,
+     * stairs up/down, ladders up/down, beams and roof tiles. Scaling step
+     * here drives SetAnimeSpeed, the motion's root move (PlyrMotMoveGet),
+     * CheckPlyrAnimeEnd (ladder rungs) and turns together, so feet stay in
+     * sync with the geometry. Damage, cutscenes and doors keep their timing. */
+    if (reipan_config.move_speed > 1.0f &&
+        (plyr->mode == PLYR_MODE_NORMAL || plyr->mode == PLYR_MODE_5) &&
+        (plyr->flags & PLYR_FLG_HOLD) == 0 &&
+        (plyr->mode == PLYR_MODE_5 || (plyr->flags2 & 0xf) != 0))
+        step *= reipan_config.move_speed;
+
     static_cast<GameAnimeModel *>(ingame_wrk.plyr_wrk->mdl)->SetAnimeSpeed(step);
     PlyrMotMoveGet();
     if (((ingame_wrk.plyr_wrk->flags & (PLYR_FLG_800000 | PLYR_FLG_8000000)) != 0 || ReiPan_FirstPersonWalks())
@@ -2337,8 +2349,15 @@ int PlyrMoveSpeedCtrl(float angle, int stick_run)
     if (consume_pending_stop)
         spd = 0;
 
+    /* PC: holding the run button must stay a run on stairs, beams and roof
+     * tiles. The original drops spd back to walk on turn bits / step-phase
+     * matches / quick turns, which makes LS sprint silently end on any
+     * direction object. Keep run whenever the run input chose it. */
+    if (run && spd == 2)
+        spd = 1;
+
     f2 = ingame_wrk.plyr_wrk->flags2;
-    if ((f2 & 0x3c00000) != 0 && (f2 & 0x400) != 0)
+    if ((f2 & 0x3c00000) != 0 && (f2 & 0x400) != 0 && !run)
         spd = 2;
     ingame_wrk.plyr_wrk->flags2 = f2 & ~(u_long)0xf;
     ingame_wrk.plyr_wrk->flags2 |= spd;

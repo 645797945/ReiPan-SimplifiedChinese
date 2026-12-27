@@ -17,6 +17,7 @@
 
 #include "ingame/map/hit_check_base.h"          // HcBaseIsInTriXZ, HcBaseIsLineHitFace, HcBaseIsNearSegTri
 #include "reipan/reipan_memory.h"               // PC: ReiPan_GetHostPointer, ReiPan_GetPs2Address
+#include "reipan/reipan_config.h"               // PC: reipan_config.move_speed
 #include "sdk/libvu0.h"
 
 // FF3 0x32b490: world -> mesh units (FF2 mh_l_scale_vec, 0.04 / -0.04 / -0.04).
@@ -211,13 +212,19 @@ int MhGetMapHeight(float *pos_h, float *pos, int id, int limit_flg)
     {
         if (limit_flg != 0)
         {
-            if (2.0f < max_height - scale_pos[1])
+            /* PC: the original clamps a frame's step to +-2 height units so
+             * a walking character cannot teleport across a stair. Scale the
+             * clamp with the live move speed or stairs cap the acceleration. */
+            float limit = (reipan_config.move_speed > 1.0f)
+                              ? 2.0f * reipan_config.move_speed
+                              : 2.0f;
+            if (limit < max_height - scale_pos[1])
             {
-                max_height = scale_pos[1] + 2.0f;
+                max_height = scale_pos[1] + limit;
             }
-            else if (max_height - scale_pos[1] < -2.0f)
+            else if (max_height - scale_pos[1] < -limit)
             {
-                max_height = scale_pos[1] - 2.0f;
+                max_height = scale_pos[1] - limit;
             }
         }
         pos_h[1] = -max_height;
