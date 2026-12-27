@@ -327,7 +327,7 @@ static ReiPan_InputPrompt GetSlpsPrompt(u_char fn)
     {
     case SLPS_PROMPT_CONFIRM: mask = pad_key[PAD_KEY_OK]; break;
     case SLPS_PROMPT_CANCEL: mask = pad_key[PAD_KEY_CANCEL]; break;
-    case SLPS_PROMPT_ALBUM_ERASE: mask = 0x20; break;
+    case SLPS_PROMPT_ALBUM_ERASE: mask = pad_key[PAD_KEY_CIRCLE]; break;
     case SLPS_PROMPT_ALBUM_MENU: mask = 0x80; break;
     case SLPS_PROMPT_L1: mask = 0x04; break;
     case SLPS_PROMPT_R1: mask = 0x08; break;
