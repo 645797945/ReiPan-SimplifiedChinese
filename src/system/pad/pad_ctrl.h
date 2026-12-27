@@ -45,7 +45,7 @@ enum PAD_KEY
     PAD_KEY_PAUSE  = 25,                    // 0x32dd6c: pause (phase 0x2c)
     PAD_KEY_NUM    = 26,
 };
-#define PAD_KEY_CFG_NUM 3                   // button layouts (option setting)
+#define PAD_KEY_CFG_NUM 4                   // button layouts (option setting)
 
 extern u_int pad_key[PAD_KEY_NUM];                          // data 0x32dd08
 extern u_int pad_key_cfg[PAD_KEY_CFG_NUM][PAD_KEY_NUM];     // data 0x32dd70
