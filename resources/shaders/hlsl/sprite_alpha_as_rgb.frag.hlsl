@@ -11,6 +11,7 @@ struct PSInput
 float4 main(PSInput input) : SV_Target0
 {
     float4 col = uTexture.Sample(uTextureSampler, input.vUV) * input.uColor;
+    col.a = MikuPanHdAlphaFix(col.a);
 
     if (col.a <= 0.0)
     {
