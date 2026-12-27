@@ -18,10 +18,11 @@ float4 main(PSInput input) : SV_Target0
     {
         float2 texel_size = 1.0 / max(uTextureSize.xy, 1.0.xx);
         float4 soft = texel * 0.40;
-        soft += uTexture.Sample(uTextureSampler, input.vUV + float2( texel_size.x, 0.0)) * 0.15;
-        soft += uTexture.Sample(uTextureSampler, input.vUV + float2(-texel_size.x, 0.0)) * 0.15;
-        soft += uTexture.Sample(uTextureSampler, input.vUV + float2(0.0,  texel_size.y)) * 0.15;
-        soft += uTexture.Sample(uTextureSampler, input.vUV + float2(0.0, -texel_size.y)) * 0.15;
+        float4 s;
+        s = uTexture.Sample(uTextureSampler, input.vUV + float2( texel_size.x, 0.0)); s.a = MikuPanHdAlphaFix(s.a); soft += s * 0.15;
+        s = uTexture.Sample(uTextureSampler, input.vUV + float2(-texel_size.x, 0.0)); s.a = MikuPanHdAlphaFix(s.a); soft += s * 0.15;
+        s = uTexture.Sample(uTextureSampler, input.vUV + float2(0.0,  texel_size.y)); s.a = MikuPanHdAlphaFix(s.a); soft += s * 0.15;
+        s = uTexture.Sample(uTextureSampler, input.vUV + float2(0.0, -texel_size.y)); s.a = MikuPanHdAlphaFix(s.a); soft += s * 0.15;
         texel = soft;
     }
 
