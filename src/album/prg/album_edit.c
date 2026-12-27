@@ -857,7 +857,7 @@ int one_Album_Main(void)
                 return 1;
             }
         }
-        else if (CheckPadTrgPlaySe(0x0020, -1, 0))                  // circle
+        else if (CheckPadTrgPlaySe(pad_key[PAD_KEY_CIRCLE], -1, 0)) // circle
         {
             r = AlbumEditEraseReq();
             if (r != 0)
