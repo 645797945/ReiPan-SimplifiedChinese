@@ -5987,7 +5987,7 @@ SDL_GPUTexture *CreatePendingHdTexture(
 {
     SDL_GPUTexture *texture = CreateTextureResource(
         width, height,
-        compressed ? SDL_GPU_TEXTUREFORMAT_BC7_UNORM
+        compressed ? SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM
                    : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     if (texture == nullptr)
     {
