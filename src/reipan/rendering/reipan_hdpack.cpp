@@ -25,9 +25,10 @@ namespace ReiPanHdPack
 {
 namespace
 {
-/* g_texture_cache never evicts, so cap the RGBA8 data we hand to it.  The
- * default (12 GiB) covers a full play session on a 16 GiB card; lower it
- * at launch with REIPAN_HDPACK_CAP_MB if the driver starts paging. */
+/* g_texture_cache never evicts, so cap the compressed data we hand to it.
+ * BC7 is a quarter the size of RGBA8, so the default 12 GiB covers the whole
+ * 4371-file pack with room to spare.  Lower it at launch with
+ * REIPAN_HDPACK_CAP_MB if the driver starts paging. */
 size_t ResidentCap()
 {
     size_t mb = 12288;
@@ -40,16 +41,22 @@ size_t ResidentCap()
     return mb * 1024ull * 1024ull;
 }
 
+/* One indexed DDS file.  All lookup keys are numeric: PCSX2 prints hex hashes
+ * without leading zeroes, so parsing both filename and GS hash to uint64_t
+ * removes the padded/unpadded string variants and every per-probe allocation. */
 struct Candidate
 {
-    std::string clut; /* verbatim hex as it appears in the filename */
-    std::string bits;
+    uint64_t tex = 0;
+    uint64_t clut = 0;
+    uint32_t bits = 0;
+    uint32_t id = 0;
+    bool has_clut = false;
     std::string path;
 };
 
-std::unordered_map<std::string, std::string> g_files; /* key stem -> file path */
-std::unordered_map<std::string, std::vector<Candidate>> g_by_tex;
-std::unordered_set<std::string> g_tex_hashes;
+std::vector<Candidate> g_candidates;
+std::unordered_map<uint64_t, std::vector<uint32_t>> g_by_tex;
+std::unordered_set<uint64_t> g_tex_hashes;
 std::unordered_set<std::string> g_unique_hits;
 bool g_ready = false;
 bool g_load_enabled = true;
@@ -61,10 +68,11 @@ bool g_loose = false;
 /* 0 = raw GS alpha (bug reproduction), 1 = match the ROM's own decode
  * (default), 2 = force every replacement opaque, 3 = normalise only. */
 int g_alpha_mode = 1;
-/* One RGBA8 GPU texture per DDS, shared by every GS hash that maps to it.
- * The renderer owns the handles; we only remember which files were uploaded
- * so a second hit skips decode, budget and allocation entirely. */
-std::unordered_map<std::string, std::pair<int, int>> g_uploaded;
+/* Set REIPAN_HDPACK_RGBA8=1 for the original CPU-decoded RGBA8 pipeline. */
+bool g_rgba8_fallback = false;
+/* One GPU texture per DDS, shared by every GS hash that maps to it.  Keyed by
+ * the candidate's numeric id so a repeated hit needs no path lookup. */
+std::unordered_map<uint32_t, std::pair<int, int>> g_uploaded;
 unsigned long long g_dedup_hits = 0;
 unsigned long long g_alpha_pixels = 0;
 unsigned long long g_source_opaque_textures = 0;
@@ -102,17 +110,12 @@ std::string Hex32(uint32_t v)
     return std::string(buf);
 }
 
-/* PCSX2 dumps hashes with "%" PRIx64, so leading zeroes are NOT printed.
- * Index the padded and unpadded spellings of every computed hash. */
-std::vector<std::string> Forms(uint64_t v)
+uint64_t ParseHex(const std::string &s)
 {
-    char a[32], b[32];
-    std::snprintf(a, sizeof(a), "%016llx", (unsigned long long)v);
-    std::snprintf(b, sizeof(b), "%llx", (unsigned long long)v);
-    std::vector<std::string> r;
-    r.emplace_back(a);
-    if (std::strcmp(a, b) != 0) r.emplace_back(b);
-    return r;
+    if (s.empty()) return 0;
+    char *end = nullptr;
+    unsigned long long v = std::strtoull(s.c_str(), &end, 16);
+    return end != nullptr && *end == '\0' ? (uint64_t)v : 0ull;
 }
 
 std::vector<std::string> Split(const std::string &s, char sep)
@@ -133,26 +136,60 @@ std::vector<std::string> Split(const std::string &s, char sep)
     return out;
 }
 
-std::string Key(const std::string &tex, const std::string &clut, uint32_t bits)
-{
-    return clut.empty() ? tex + "-" + Hex32(bits)
-                        : tex + "-" + clut + "-" + Hex32(bits);
-}
-
 void Report()
 {
     SDL_Log("ReiPan: hdpack: %llu cold | block %llu tex hits, %llu full "
             "(exact %llu, unique %llu, loose %llu, %llu uniq keys) | "
             "flat %llu tex hits | loaded %llu, reused %llu, failed %llu, "
             "skipped-cap %llu, alpha-fixed %llu px, opaque-src %llu tex, "
-            "%.0f/%.0f MiB",
+            "%.0f/%.0f MiB%s",
             g_probes, g_tex_hits, g_full_hits,
             g_exact_hits, g_unique_fallbacks, g_loose_fallbacks,
             (unsigned long long)g_unique_hits.size(),
             g_flat_tex_hits, g_loads, g_dedup_hits, g_load_failures,
             g_skipped_cap, g_alpha_pixels, g_source_opaque_textures,
             (double)g_resident_bytes / (1024.0 * 1024.0),
-            (double)ResidentCap() / (1024.0 * 1024.0));
+            (double)ResidentCap() / (1024.0 * 1024.0),
+            g_rgba8_fallback ? " (RGBA8)" : " (BC7)");
+}
+
+/* Read the DDS header and its BC7 blocks without decoding them.  The GPU
+ * samples BC7 natively, so no RGBA8 buffer, alpha scan or padded copy is
+ * needed on the CPU. */
+bool ReadBc7(const std::string &path, std::vector<unsigned char> &bc7,
+             int &out_w, int &out_h)
+{
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+    if (!f) return false;
+
+    unsigned char head[148];
+    f.read(reinterpret_cast<char *>(head), sizeof(head));
+    if (f.gcount() != (std::streamsize)sizeof(head)) return false;
+    if (std::memcmp(head, "DDS ", 4) != 0) return false;
+    if (std::memcmp(head + 84, "DX10", 4) != 0) return false;
+
+    uint32_t height = 0, width = 0, linear = 0, dxgi = 0;
+    std::memcpy(&height, head + 12, 4);
+    std::memcpy(&width, head + 16, 4);
+    std::memcpy(&linear, head + 20, 4);
+    std::memcpy(&dxgi, head + 128, 4);
+    if (dxgi != 98) return false; /* DXGI_FORMAT_BC7_UNORM */
+    if (width == 0 || height == 0 || width > 8192 || height > 8192) return false;
+
+    const int bx = (int)((width + 3u) / 4u);
+    const int by = (int)((height + 3u) / 4u);
+    const size_t compressed = (size_t)bx * (size_t)by * 16u;
+    if (compressed != (size_t)linear || compressed > 64ull * 1024ull * 1024ull)
+    {
+        return false;
+    }
+
+    bc7.resize(compressed);
+    f.read(reinterpret_cast<char *>(bc7.data()), (std::streamsize)compressed);
+    if ((size_t)f.gcount() != compressed) return false;
+    out_w = (int)width;
+    out_h = (int)height;
+    return true;
 }
 
 /* Only the base level is needed: the host renderer creates num_levels=1
@@ -233,39 +270,38 @@ PackKey GetKey(sceGsTex0 *tex0)
 }
 
 /* variant encoding: >= 0 = exact CLUT variant (+100 when the flat hash was
- * used); -2/-102 = unique-bits fallback; -3/-103 = first-of-several. */
-std::string FindFile(const PackKey &k, int *variant)
+ * used); -2/-102 = unique-bits fallback; -4/-104 = sole candidate;
+ * -3/-103 = first-of-several (loose). */
+const Candidate *FindCandidate(const PackKey &k, int *variant)
 {
     if (variant != nullptr) *variant = -99;
     const uint64_t texvalues[2] = {k.tex, k.flat};
-    const std::string bits_str = Hex32(k.bits);
 
-    /* Pass 1: exact filename match against every hash spelling / CLUT order. */
+    /* Pass 1: exact numeric match on tex, CLUT and bits. */
     for (int hi = 0; hi < 2; hi++)
     {
         if (texvalues[hi] == 0) continue;
-        for (const auto &t : Forms(texvalues[hi]))
+        auto it = g_by_tex.find(texvalues[hi]);
+        if (it == g_by_tex.end()) continue;
+        for (uint32_t id : it->second)
         {
+            const Candidate &c = g_candidates[id];
+            if (c.bits != k.bits) continue;
             for (int i = 0; i < REIPAN_PACK_CLUT_VARIANTS; i++)
             {
                 if (k.clut[i] == 0)
                 {
-                    auto it = g_files.find(Key(t, std::string(), k.bits));
-                    if (it != g_files.end())
+                    if (!c.has_clut)
                     {
                         if (variant != nullptr) *variant = i + 100 * hi;
-                        return it->second;
+                        return &c;
                     }
                     continue;
                 }
-                for (const auto &c : Forms(k.clut[i]))
+                if (c.has_clut && c.clut == k.clut[i])
                 {
-                    auto it = g_files.find(Key(t, c, k.bits));
-                    if (it != g_files.end())
-                    {
-                        if (variant != nullptr) *variant = i + 100 * hi;
-                        return it->second;
-                    }
+                    if (variant != nullptr) *variant = i + 100 * hi;
+                    return &c;
                 }
             }
         }
@@ -277,80 +313,71 @@ std::string FindFile(const PackKey &k, int *variant)
     for (int hi = 0; hi < 2; hi++)
     {
         if (texvalues[hi] == 0) continue;
-        for (const auto &t : Forms(texvalues[hi]))
+        auto it = g_by_tex.find(texvalues[hi]);
+        if (it == g_by_tex.end()) continue;
+        const Candidate *match = nullptr;
+        const Candidate *bits_match = nullptr;
+        int count = 0;
+        int bits_count = 0;
+        for (uint32_t id : it->second)
         {
-            auto it = g_by_tex.find(t);
-            if (it == g_by_tex.end()) continue;
-            /* Every file sharing a tex hash in this pack also shares the same
-             * bits field, so an off-by-a-bit bits value on our side must not
-             * disqualify an otherwise unambiguous match.  Prefer a bits
-             * match, then fall back to the sole candidate overall. */
-            const Candidate *match = nullptr;
-            const Candidate *bits_match = nullptr;
-            int count = 0;
-            int bits_count = 0;
-            for (const auto &c : it->second)
+            const Candidate &c = g_candidates[id];
+            ++count;
+            if (match == nullptr) match = &c;
+            if (c.bits == k.bits)
             {
-                ++count;
-                if (match == nullptr) match = &c;
-                if (c.bits == bits_str)
-                {
-                    ++bits_count;
-                    if (bits_match == nullptr) bits_match = &c;
-                }
-            }
-            if (bits_count == 1)
-            {
-                if (variant != nullptr) *variant = -2 - 100 * hi;
-                return bits_match->path;
-            }
-            if (count == 1)
-            {
-                if (variant != nullptr) *variant = -4 - 100 * hi;
-                return match->path;
-            }
-            if (g_loose)
-            {
-                if (variant != nullptr) *variant = -3 - 100 * hi;
-                return (bits_match != nullptr ? bits_match : match)->path;
+                ++bits_count;
+                if (bits_match == nullptr) bits_match = &c;
             }
         }
+        if (bits_count == 1)
+        {
+            if (variant != nullptr) *variant = -2 - 100 * hi;
+            return bits_match;
+        }
+        if (count == 1)
+        {
+            if (variant != nullptr) *variant = -4 - 100 * hi;
+            return match;
+        }
+        if (g_loose)
+        {
+            if (variant != nullptr) *variant = -3 - 100 * hi;
+            return (bits_match != nullptr ? bits_match : match);
+        }
     }
-    return std::string();
+    return nullptr;
 }
 
-void Diagnose(const PackKey &k, const std::string &t)
+void Diagnose(const PackKey &k, uint64_t tex)
 {
     if (g_logged_diag >= 8) return;
     ++g_logged_diag;
     std::string want;
-    auto it = g_by_tex.find(t);
-    if (it == g_by_tex.end())
-    {
-        for (const auto &f : Forms(k.flat))
-        {
-            auto alt = g_by_tex.find(f);
-            if (alt != g_by_tex.end()) { it = alt; break; }
-        }
-    }
+    auto it = g_by_tex.find(tex);
+    if (it == g_by_tex.end()) it = g_by_tex.find(k.flat);
     std::string want_bits = "-";
     if (it != g_by_tex.end())
     {
         int n = 0;
-        for (const auto &c : it->second)
+        for (uint32_t id : it->second)
         {
             if (n >= 4) break;
-            want += (n == 0 ? "" : ",") + c.clut;
-            if (n == 0) want_bits = c.bits;
+            const Candidate &c = g_candidates[id];
+            want += (n == 0 ? "" : ",") +
+                (c.has_clut ? Hex64(c.clut) : std::string());
+            if (n == 0) want_bits = Hex32(c.bits);
             ++n;
         }
     }
     SDL_Log("ReiPan: hdpack: diag tex=%s flat=%s bits=%08x "
             "wantbits=%s clut4=%s clut7=%s clut8=%s want=[%s]",
-            t.c_str(), Hex64(k.flat).c_str(), k.bits, want_bits.c_str(),
+            Hex64(tex).c_str(), Hex64(k.flat).c_str(), k.bits,
+            want_bits.c_str(),
             Hex64(k.clut[4]).c_str(), Hex64(k.clut[7]).c_str(),
             Hex64(k.clut[8]).c_str(), want.c_str());
 }
+
 }
 
 void Init()
@@ -368,6 +395,8 @@ void Init()
         const int v = std::atoi(alpha);
         if (v >= 0 && v <= 3) g_alpha_mode = v;
     }
+    const char *rgba8 = std::getenv("REIPAN_HDPACK_RGBA8");
+    if (rgba8 != nullptr && rgba8[0] == '1') g_rgba8_fallback = true;
 
     std::filesystem::path dir;
     const char *override_dir = std::getenv("REIPAN_HDPACK_DIR");
@@ -410,98 +439,99 @@ void Init()
             continue;
         }
         const std::string stem = PathStr(entry.path().stem());
-        g_files.emplace(stem, PathStr(entry.path()));
         const std::vector<std::string> parts = Split(stem, '-');
         if (parts.size() < 2) continue;
-        g_tex_hashes.insert(parts[0]);
+        const uint64_t tex = ParseHex(parts[0]);
+        if (tex == 0) continue;
+
         Candidate c;
-        c.bits = parts.back();
-        c.clut = parts.size() >= 3 ? parts[1] : std::string();
+        c.tex = tex;
+        c.has_clut = parts.size() >= 3 && !parts[1].empty();
+        c.clut = c.has_clut ? ParseHex(parts[1]) : 0ull;
+        c.bits = (uint32_t)ParseHex(parts.back());
+        c.id = (uint32_t)g_candidates.size();
         c.path = PathStr(entry.path());
-        g_by_tex[parts[0]].push_back(std::move(c));
+
+        g_by_tex[tex].push_back(c.id);
+        g_tex_hashes.insert(tex);
+        g_candidates.push_back(std::move(c));
     }
 
     SDL_Log("ReiPan: hdpack: indexed %zu dds files from %s "
-            "(loading %s, loose %s, alpha %s, cap %llu MiB)",
-            g_files.size(), PathStr(dir).c_str(),
+            "(loading %s, loose %s, alpha %s, cap %llu MiB, %s)",
+            g_candidates.size(), PathStr(dir).c_str(),
             g_load_enabled ? "on" : "off", g_loose ? "on" : "off",
             g_alpha_mode == 0 ? "raw" :
                 (g_alpha_mode == 1 ? "match-source" :
                     (g_alpha_mode == 2 ? "force-opaque" : "normalize")),
-            (unsigned long long)(ResidentCap() / (1024ull * 1024ull)));
+            (unsigned long long)(ResidentCap() / (1024ull * 1024ull)),
+            g_rgba8_fallback ? "RGBA8 fallback" : "BC7 direct");
 }
 
 void Probe(sceGsTex0 *tex0)
 {
     if (!g_ready) Init();
-    if (g_files.empty() || tex0 == nullptr) return;
+    if (g_candidates.empty() || tex0 == nullptr) return;
 
     const PackKey k = GetKey(tex0);
     if (!k.valid) return;
 
-    const std::string t = Hex64(k.tex);
     ++g_probes;
-    const bool tex_hit = k.tex != 0 && g_tex_hashes.count(t) != 0;
+    const bool tex_hit = k.tex != 0 && g_tex_hashes.count(k.tex) != 0;
     if (tex_hit) ++g_tex_hits;
 
-    bool flat_hit = false;
-    for (const auto &f : Forms(k.flat))
-    {
-        if (g_tex_hashes.count(f) != 0) { flat_hit = true; break; }
-    }
+    const bool flat_hit = k.flat != 0 && g_tex_hashes.count(k.flat) != 0;
     if (flat_hit) ++g_flat_tex_hits;
 
     int variant = -99;
-    const std::string file = FindFile(k, &variant);
-    if (!file.empty())
+    const Candidate *c = FindCandidate(k, &variant);
+    if (c != nullptr)
     {
         ++g_full_hits;
-        g_unique_hits.insert(PathStr(std::filesystem::u8path(file).filename()));
+        g_unique_hits.insert(
+            PathStr(std::filesystem::u8path(c->path).filename()));
         if (variant >= 0) ++g_exact_hits;
         else if (variant == -2 || variant == -102 ||
                  variant == -4 || variant == -104) ++g_unique_fallbacks;
         else ++g_loose_fallbacks;
-        if (variant < 0) Diagnose(k, t);
+        if (variant < 0) Diagnose(k, k.tex);
     }
     else if (tex_hit || flat_hit)
     {
-        Diagnose(k, t);
+        Diagnose(k, k.tex);
     }
     if (g_probes % 128 == 0) Report();
 }
 
-LoadResult Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
-                int &width, int &height, std::string &out_file)
+/* Common front half of Load() and LoadBc7(): resolve the candidate, check
+ * dedup and budget, and report failures in one place. */
+const Candidate *ResolveLoad(sceGsTex0 *tex0, int *variant, bool *reused)
 {
+    *reused = false;
     if (!g_ready) Init();
-    if (!g_load_enabled || g_files.empty() || tex0 == nullptr)
-        return kNoReplacement;
+    if (!g_load_enabled || g_candidates.empty() || tex0 == nullptr)
+        return nullptr;
 
     const PackKey k = GetKey(tex0);
-    if (!k.valid) return kNoReplacement;
+    if (!k.valid) return nullptr;
 
-    int variant = -99;
-    const std::string file = FindFile(k, &variant);
-    if (file.empty()) return kNoReplacement;
+    const Candidate *c = FindCandidate(k, variant);
+    if (c == nullptr) return nullptr;
 
     /* Several GS content hashes / CLUT variants can resolve to the same DDS.
      * Each one gets its own TextureEntry (its own UV size), but the pixels are
      * identical -- so allocate the GPU texture once and share the handle. */
-    const auto uploaded = g_uploaded.find(file);
-    if (uploaded != g_uploaded.end())
+    if (g_uploaded.find(c->id) != g_uploaded.end())
     {
-        out_file = file;
-        width = uploaded->second.first;
-        height = uploaded->second.second;
-        ++g_dedup_hits;
-        return kReuseUploaded;
+        *reused = true;
+        return c;
     }
 
     const size_t cap = ResidentCap();
     /* Once the budget is mostly spent, reserve the remainder for exact key
      * matches -- loose fallbacks pick one of several palettes and are the
      * only ones that can look off-colour. */
-    const bool loose = (variant == -3 || variant == -103);
+    const bool loose = (*variant == -3 || *variant == -103);
     if (g_resident_bytes >= cap || (loose && g_resident_bytes > cap * 3u / 4u))
     {
         ++g_skipped_cap;
@@ -509,35 +539,119 @@ LoadResult Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
         {
             ++g_logged_replaced;
             SDL_Log("ReiPan: hdpack: resident cap reached, skipping %s",
-                    file.c_str());
+                    c->path.c_str());
         }
-        return kNoReplacement;
+        return nullptr;
     }
+    return c;
+}
 
-    if (!DecodeDds(file, rgba, width, height))
+void LogFailure(const std::string &path, const char *what)
+{
+    ++g_load_failures;
+    if (g_logged_replaced < 20)
     {
-        ++g_load_failures;
-        if (g_logged_replaced < 20)
+        ++g_logged_replaced;
+        SDL_Log("ReiPan: hdpack: %s failed for %s", what, path.c_str());
+    }
+}
+
+/* Resolve the alpha mode using the small original GS texture, without
+ * touching the replacement's BC7 blocks.  Kept out of ResolveLoad so the
+ * RGBA8 fallback keeps its own inline pixel pass. */
+unsigned char ComputeBc7AlphaMode(sceGsTex0 *tex0)
+{
+    const int ow = 1 << tex0->TW;
+    const int oh = 1 << tex0->TH;
+    if (g_alpha_mode == 0) return kAlphaRaw;
+    if (g_alpha_mode == 2 || tex0->TCC == 0) return kAlphaOpaque;
+    if (g_alpha_mode == 3) return kAlphaNormalise;
+
+    bool source_solid = false;
+    const unsigned char *src =
+        ReiPan_GsDownloadTexture((sceGsTex0 *)tex0, nullptr);
+    if (src != nullptr && ow > 0 && oh > 0)
+    {
+        const size_t count = (size_t)ow * (size_t)oh;
+        size_t opaque = 0;
+        for (size_t i = 3; i < count * 4u; i += 4)
         {
-            ++g_logged_replaced;
-            SDL_Log("ReiPan: hdpack: decode failed for %s", file.c_str());
+            if (src[i] >= 250) ++opaque;
         }
+        source_solid = opaque * 200u >= count * 199u;
+        if (source_solid) ++g_source_opaque_textures;
+    }
+    return source_solid ? kAlphaOpaque : kAlphaNormalise;
+}
+
+LoadResult LoadBc7(sceGsTex0 *tex0, std::vector<unsigned char> &bc7,
+                   int &width, int &height, unsigned char &alpha_mode,
+                   uint32_t &out_id)
+{
+    /* Escape hatch for isolating shader/BC7 behaviour from the old pipeline.
+     * In this mode bc7 carries RGBA8 pixels and the CPU applies alpha. */
+    if (g_rgba8_fallback)
+    {
+        return Load(tex0, bc7, width, height, out_id);
+    }
+    alpha_mode = kAlphaRaw;
+    int variant = -99;
+    bool reused = false;
+    const Candidate *c = ResolveLoad(tex0, &variant, &reused);
+    if (reused && c != nullptr)
+    {
+        auto it = g_uploaded.find(c->id);
+        out_id = c->id;
+        width = it->second.first;
+        height = it->second.second;
+        ++g_dedup_hits;
+        return kReuseUploaded;
+    }
+    if (c == nullptr) return kNoReplacement;
+
+    if (!ReadBc7(c->path, bc7, width, height))
+    {
+        LogFailure(c->path, "BC7 read");
         return kNoReplacement;
     }
 
-    /* PCSX2 dumps keep alpha in GS terms: 0x80 is opaque, 0..0x7f partial.
-     * ReiPan_GsDownloadTexture() runs AdjustPS2Alpha() (and forces TCC=RGB
-     * to 0xff) on its own decode; uploading a replacement verbatim makes
-     * every 0x80-alpha surface -- cupboards, walls, foreground props --
-     * render 50% transparent, so the depth buffer no longer hides whatever
-     * is behind them.
-     *
-     * Normalising alone is not enough: some dumps carry 0x00 alpha holes,
-     * and a mismatched candidate can be a mask with holes that were never in
-     * the original surface.  Use the ROM's own decode as ground truth.  If
-     * it is essentially solid, the replacement must be solid too, whatever
-     * its alpha channel claims.  Genuinely punched-out surfaces (foliage,
-     * ghosts, fades) keep their alpha and are only normalised. */
+    alpha_mode = ComputeBc7AlphaMode(tex0);
+    g_resident_bytes += bc7.size();
+    ++g_loads;
+    if (g_logged_replaced < 20)
+    {
+        ++g_logged_replaced;
+        SDL_Log("ReiPan: hdpack: replaced %dx%d with %s (variant %d, alpha %u)",
+                width, height, c->path.c_str(), variant,
+                (unsigned)alpha_mode);
+    }
+    out_id = c->id;
+    return kNewBc7;
+}
+
+LoadResult Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
+                int &width, int &height, uint32_t &out_id)
+{
+    int variant = -99;
+    bool reused = false;
+    const Candidate *c = ResolveLoad(tex0, &variant, &reused);
+    if (reused && c != nullptr)
+    {
+        auto it = g_uploaded.find(c->id);
+        out_id = c->id;
+        width = it->second.first;
+        height = it->second.second;
+        ++g_dedup_hits;
+        return kReuseUploaded;
+    }
+    if (c == nullptr) return kNoReplacement;
+
+    if (!DecodeDds(c->path, rgba, width, height))
+    {
+        LogFailure(c->path, "decode");
+        return kNoReplacement;
+    }
+
     if (g_alpha_mode != 0)
     {
         bool source_solid = false;
@@ -555,8 +669,6 @@ LoadResult Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
                 {
                     if (src[i] >= 250) ++opaque;
                 }
-                /* 99.5% tolerates a few genuinely cut-out texels while
-                 * still catching a fully transparent or masked swap. */
                 source_solid = opaque * 200u >= count * 199u;
                 if (source_solid) ++g_source_opaque_textures;
             }
@@ -585,15 +697,15 @@ LoadResult Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
     {
         ++g_logged_replaced;
         SDL_Log("ReiPan: hdpack: replaced %dx%d with %s (variant %d)",
-                width, height, file.c_str(), variant);
+                width, height, c->path.c_str(), variant);
     }
-    out_file = file;
+    out_id = c->id;
     return kNewPixels;
 }
 
-void MarkUploaded(const std::string &file, int width, int height)
+void MarkUploaded(uint32_t id, int width, int height)
 {
-    if (!file.empty()) g_uploaded.emplace(file, std::make_pair(width, height));
+    g_uploaded.emplace(id, std::make_pair(width, height));
 }
 
 void Shutdown()
