@@ -12,6 +12,7 @@ struct PSInput
 float4 main(PSInput input) : SV_Target0
 {
     float4 texel = uTexture.Sample(uTextureSampler, input.vUV);
+    texel.a = MikuPanHdAlphaFix(texel.a);
 
     if (uPadFlags.z != 0)
     {
