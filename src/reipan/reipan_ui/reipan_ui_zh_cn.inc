@@ -381,6 +381,8 @@
     {"Reset", "重置"},
     {"Game", "游戏"},
     {"Use HD Fonts when available", "可用时使用高清字体"},
+    {"Ladder speed", "梯子速度"},
+    {"Climb speed on ladders, up and down. Stairs, beams and roof tiles run normally when the run button is held.", "上下梯子的攀爬速度。按住奔跑键时，台阶、房梁和屋瓦也能正常奔跑。"},
     {"Vibration", "振动"},
     {"Subtitles", "字幕"},
     {"Restore defaults", "恢复默认设置"},
