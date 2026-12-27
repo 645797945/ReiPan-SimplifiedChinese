@@ -535,7 +535,7 @@ static int MsgViewUpdateText(int handle)
         return 0;
     }
 
-    if (CheckPadTrgPlaySe(0x20, -1, 0) &&
+    if (CheckPadTrgPlaySe(pad_key[PAD_KEY_CIRCLE], -1, 0) &&
         !MsgPicHasKey(MsgGetPicKey(msg_view.msg0, msg_view.msg1)))
     {
         if (msg_view.pic_num <= 0)
@@ -617,7 +617,7 @@ static int MsgViewUpdatePic(int handle)
             MsgViewPicFirst();
             return 0;
         }
-        if (CheckPadTrgPlaySe(0x20, -1, 0))
+        if (CheckPadTrgPlaySe(pad_key[PAD_KEY_CIRCLE], -1, 0))
         {
             MsgViewBackToText(handle);
             return 0;
