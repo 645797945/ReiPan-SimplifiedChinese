@@ -55,6 +55,7 @@ struct PSInput
 float4 main(PSInput input) : SV_Target0
 {
     float4 color = uTexture.Sample(uTextureSampler, input.vUV);
+    color.a = MikuPanHdAlphaFix(color.a);
 
     float materialAlpha = clamp(uMaterialAlpha.x, 0.0, 1.0);
     color.a *= materialAlpha;
