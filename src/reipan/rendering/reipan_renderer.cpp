@@ -96,6 +96,7 @@ struct TextureEntry
     int height;
     uint64_t hash;
     bool ready;
+    unsigned char hd_alpha_mode = 0;
 };
 
 struct PendingTextureUpload
@@ -104,6 +105,11 @@ struct PendingTextureUpload
     SDL_GPUTexture *texture;
     Uint32 width;
     Uint32 height;
+    /* For compressed BC7 uploads the source is laid out in 4x4 blocks rather
+     * than pixels.  0 means the ordinary tightly packed RGBA8 layout. */
+    bool compressed = false;
+    Uint32 source_row_bytes = 0;
+    Uint32 source_rows = 0;
     std::vector<unsigned char> rgba;
 };
 
@@ -642,6 +648,12 @@ struct SpriteUniformBlock
     float dither041Uv1[4];
     float dither041Uv2[4];
     float dither041Meta[4];
+
+    /* x = PS2 alpha correction for an HD pack replacement:
+     * 0 verbatim, 1 normalise (a <= 127 -> a << 1, else 0xff),
+     * 2 force opaque.  Appended so older bytecode still reads every field
+     * above at the right offset.  Mirrors uHdAlpha in mikupan_common.hlsli. */
+    float hdAlpha[4];
 };
 
 /* The dither fields are appended after uShadowEye, at the end of a run of
@@ -649,8 +661,8 @@ struct SpriteUniformBlock
  * step: both start the four new float4s at byte 1152 and end at 1216. */
 static_assert(offsetof(SpriteUniformBlock, dither041Uv0) == 1152,
               "dither 0x41 uniforms must follow uShadowEye at cbuffer offset 1152");
-static_assert(sizeof(SpriteUniformBlock) == 1216,
-              "dither 0x41 uniform block must end at cbuffer byte 1216");
+static_assert(sizeof(SpriteUniformBlock) == 1232,
+              "HD alpha uniform block must end at cbuffer byte 1232");
 
 static const ShaderFormatInfo kShaderFormats[] = {
     {SDL_GPU_SHADERFORMAT_SPIRV, "spirv", ".spv", "main"},
@@ -1544,7 +1556,8 @@ std::unordered_map<uint64_t, TextureEntry> g_texture_cache;
  * to the same upscaled file; they get separate TextureEntry records (each
  * with its own PS2 UV size) but share this handle.  The L2 cache never
  * evicts, so these handles are never released individually. */
-std::unordered_map<std::string, SDL_GPUTexture *> g_hd_gpu_cache;
+std::unordered_map<uint32_t, SDL_GPUTexture *> g_hd_gpu_cache;
+std::unordered_map<SDL_GPUTexture *, unsigned char> g_hd_alpha_modes;
 std::unordered_map<uint64_t, Tex0CacheEntry> g_tex0_cache;
 std::vector<PendingTextureUpload> g_pending_texture_uploads;
 std::unordered_map<MeshCacheKey, MeshCacheEntryPtr, MeshCacheKeyHash>
@@ -5914,7 +5927,9 @@ bool UploadTexturePixels(SDL_GPUTexture *texture, const unsigned char *rgba,
     return submitted;
 }
 
-SDL_GPUTexture *CreateTextureResource(int width, int height)
+SDL_GPUTexture *CreateTextureResource(
+    int width, int height,
+    SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM)
 {
     if (width <= 0 || height <= 0)
     {
@@ -5923,7 +5938,7 @@ SDL_GPUTexture *CreateTextureResource(int width, int height)
 
     SDL_GPUTextureCreateInfo info{};
     info.type = SDL_GPU_TEXTURETYPE_2D;
-    info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    info.format = format;
     info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
     info.width = (Uint32)width;
     info.height = (Uint32)height;
@@ -5960,6 +5975,48 @@ SDL_GPUTexture *CreateTexture(int width, int height, const unsigned char *rgba)
         return nullptr;
     }
 
+    return texture;
+}
+
+/* Queue an HD-pack replacement on the same pre-render copy batch as the
+ * ordinary GS textures, so a burst of cold replacements costs one command
+ * buffer submission per 32 MiB instead of one per texture. */
+SDL_GPUTexture *CreatePendingHdTexture(
+    int width, int height, std::vector<unsigned char> &bytes,
+    bool compressed, unsigned char alpha_mode)
+{
+    SDL_GPUTexture *texture = CreateTextureResource(
+        width, height,
+        compressed ? SDL_GPU_TEXTUREFORMAT_BC7_UNORM
+                   : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    if (texture == nullptr)
+    {
+        return nullptr;
+    }
+
+    PendingTextureUpload pending{};
+    pending.hash = 0; /* not a GS content hash; no cache entry to flip ready */
+    pending.texture = texture;
+    pending.width = (Uint32)width;
+    pending.height = (Uint32)height;
+    pending.compressed = compressed;
+    if (compressed)
+    {
+        pending.source_row_bytes = (Uint32)(((width + 3) / 4) * 16);
+        pending.source_rows = (Uint32)((height + 3) / 4);
+    }
+    pending.rgba = std::move(bytes);
+
+    try
+    {
+        g_pending_texture_uploads.push_back(std::move(pending));
+        g_hd_alpha_modes.emplace(texture, alpha_mode);
+    }
+    catch (const std::bad_alloc &)
+    {
+        SDL_ReleaseGPUTexture(g_device, texture);
+        return nullptr;
+    }
     return texture;
 }
 
@@ -6298,23 +6355,29 @@ TextureUploadResult UploadPendingTextures(SDL_GPUCommandBuffer *cmd)
                 continue;
             }
 
-            const size_t row_bytes = (size_t)pending.width * 4u;
+            const size_t row_bytes = pending.compressed
+                ? (size_t)pending.source_row_bytes
+                : (size_t)pending.width * 4u;
+            const size_t rows = pending.compressed
+                ? (size_t)pending.source_rows
+                : (size_t)pending.height;
             size_t row_pitch = 0;
             size_t offset = 0;
-            if (!AlignTextureUploadSize(row_bytes,
+            if (row_bytes == 0 || rows == 0 ||
+                !AlignTextureUploadSize(row_bytes,
                                         kTextureRowPitchAlignment,
                                         &row_pitch) ||
                 !AlignTextureUploadSize(total_bytes,
                                         kTextureOffsetAlignment, &offset) ||
                 row_pitch > max_upload_bytes ||
-                pending.height > max_upload_bytes / row_pitch)
+                rows > max_upload_bytes / row_pitch)
             {
                 next_pending++;
                 continue;
             }
-            const size_t slice_bytes = row_pitch * (size_t)pending.height;
+            const size_t slice_bytes = row_pitch * rows;
             if (offset > max_upload_bytes - slice_bytes ||
-                pending.rgba.size() != row_bytes * (size_t)pending.height)
+                pending.rgba.size() != row_bytes * rows)
             {
                 next_pending++;
                 continue;
@@ -6363,12 +6426,17 @@ TextureUploadResult UploadPendingTextures(SDL_GPUCommandBuffer *cmd)
         {
             const PendingTextureUpload &pending =
                 g_pending_texture_uploads[slice.pending_index];
-            const size_t row_bytes = (size_t)pending.width * 4u;
-            for (Uint32 y = 0; y < pending.height; y++)
+            const size_t row_bytes = pending.compressed
+                ? (size_t)pending.source_row_bytes
+                : (size_t)pending.width * 4u;
+            const size_t rows = pending.compressed
+                ? (size_t)pending.source_rows
+                : (size_t)pending.height;
+            for (size_t y = 0; y < rows; y++)
             {
                 std::memcpy(
-                    mapped + slice.offset + (size_t)y * slice.row_pitch,
-                    pending.rgba.data() + (size_t)y * row_bytes, row_bytes);
+                    mapped + slice.offset + y * slice.row_pitch,
+                    pending.rgba.data() + y * row_bytes, row_bytes);
             }
         }
         SDL_UnmapGPUTransferBuffer(g_device, transfer);
@@ -6388,7 +6456,13 @@ TextureUploadResult UploadPendingTextures(SDL_GPUCommandBuffer *cmd)
             SDL_GPUTextureTransferInfo src{};
             src.transfer_buffer = transfer;
             src.offset = slice.offset;
-            src.pixels_per_row = slice.row_pitch / 4u;
+            /* SDL's D3D12 backend derives a compressed texture's byte pitch
+             * from pixels_per_row as ceil(w / 4) * 16, and its block row count
+             * from rows_per_layer as ceil(h / 4).  Passing the pixel dimensions
+             * therefore matches our tightly packed BC7 block rows exactly. */
+            src.pixels_per_row = pending.compressed
+                ? pending.width
+                : slice.row_pitch / 4u;
             src.rows_per_layer = pending.height;
 
             SDL_GPUTextureRegion dst{};
@@ -10933,33 +11007,45 @@ TextureEntry *GetTexture(const sceGsTex0 *tex0, bool raw_alpha)
     ReiPanHdPack::Probe((sceGsTex0 *)tex0);
     if (!raw_alpha)
     {
-        std::vector<unsigned char> hd_rgba;
+        std::vector<unsigned char> hd_bytes;
         int hd_w = 0;
         int hd_h = 0;
-        std::string hd_file;
-        const ReiPanHdPack::LoadResult hd_kind =
-            ReiPanHdPack::Load((sceGsTex0 *)tex0, hd_rgba, hd_w, hd_h, hd_file);
+        uint32_t hd_id = 0;
+        unsigned char hd_alpha_mode = ReiPanHdPack::kAlphaRaw;
+        const ReiPanHdPack::LoadResult hd_kind = ReiPanHdPack::LoadBc7(
+            (sceGsTex0 *)tex0, hd_bytes, hd_w, hd_h, hd_alpha_mode, hd_id);
 
         SDL_GPUTexture *hd_texture = nullptr;
-        if (hd_kind == ReiPanHdPack::kNewPixels)
+        if (hd_kind == ReiPanHdPack::kNewBc7 ||
+            hd_kind == ReiPanHdPack::kNewPixels)
         {
-            hd_texture = CreateTexture(hd_w, hd_h, hd_rgba.data());
+            hd_texture = CreatePendingHdTexture(
+                hd_w, hd_h, hd_bytes,
+                hd_kind == ReiPanHdPack::kNewBc7, hd_alpha_mode);
             if (hd_texture != nullptr)
             {
-                g_hd_gpu_cache.emplace(hd_file, hd_texture);
-                ReiPanHdPack::MarkUploaded(hd_file, hd_w, hd_h);
+                g_hd_gpu_cache.emplace(hd_id, hd_texture);
+                ReiPanHdPack::MarkUploaded(hd_id, hd_w, hd_h);
             }
         }
         else if (hd_kind == ReiPanHdPack::kReuseUploaded)
         {
-            auto shared = g_hd_gpu_cache.find(hd_file);
-            if (shared != g_hd_gpu_cache.end()) hd_texture = shared->second;
+            auto shared = g_hd_gpu_cache.find(hd_id);
+            if (shared != g_hd_gpu_cache.end())
+            {
+                hd_texture = shared->second;
+                auto mode = g_hd_alpha_modes.find(hd_texture);
+                /* The shared handle can come from the RGBA8 fallback path,
+                 * whose pixels were already corrected on the CPU. */
+                hd_alpha_mode = mode != g_hd_alpha_modes.end()
+                    ? mode->second : ReiPanHdPack::kAlphaRaw;
+            }
         }
 
         if (hd_texture != nullptr)
         {
             TextureEntry entry{hd_texture, 1 << tex0->TW,
-                               1 << tex0->TH, hash, true};
+                               1 << tex0->TH, hash, true, hd_alpha_mode};
             auto inserted = g_texture_cache.emplace(hash, entry);
             /* Shared handles are owned by g_hd_gpu_cache.  Never release one
              * here, even if another lookup won the emplace race. */
@@ -12006,6 +12092,9 @@ void DrawQueuedSprites(SDL_GPURenderPass *pass, SDL_GPUCommandBuffer *cmd,
 
         g_uniforms.textureSize[0] = (float)draw.texture_width;
         g_uniforms.textureSize[1] = (float)draw.texture_height;
+        auto hd_alpha = g_hd_alpha_modes.find(draw.texture);
+        g_uniforms.hdAlpha[0] =
+            hd_alpha != g_hd_alpha_modes.end() ? (float)hd_alpha->second : 0.0f;
 
         SDL_PushGPUVertexUniformData(cmd, 0, &g_uniforms,
                                      (Uint32)sizeof(g_uniforms));
