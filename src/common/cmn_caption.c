@@ -564,6 +564,10 @@ void CmnCaptionDrawPrompts(int no, int alpha, int handle)
         {
             first = CmnCaptionActionButton(PAD_KEY_MEMO);
         }
+        else if (index == 2) /* "Remove" / "Switch view" (circle) */
+        {
+            first = CmnCaptionActionButton(PAD_KEY_CIRCLE);
+        }
         const int part = second >= 0 ? item.width / 2 : item.width;
         SetFontEnvZ();
         if (index == 6 || index == 7)
