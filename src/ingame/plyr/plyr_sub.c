@@ -2286,7 +2286,7 @@ int PlyrMoveSpeedCtrl(float angle, int stick_run)
     }
     else if (PlyrGetMashInput() != 0
              || ((ingame_wrk.plyr_wrk->flags2 & 0x3c00000) != 0
-                 && CheckPadNowPlaySe(pad_key[PAD_KEY_02], -1, 0)))
+                 && (CheckPadNowPlaySe(pad_key[PAD_KEY_02], -1, 0) || stick_run)))
     {
         movement_input = 1;
         f2  = ingame_wrk.plyr_wrk->flags2;
@@ -2299,14 +2299,13 @@ int PlyrMoveSpeedCtrl(float angle, int stick_run)
                 spd = 1;
         }
         /* PC: on kind 2/3/4 map objects (stairs, beams, roof tiles; flags2
-         * 0x3c00000) the original run branch is skipped. Holding the original
-         * run button (PAD_KEY_02, X) must still set the run state so the run
-         * pose applies and PlyrMapDirAnimeCtrl skips the slow side-step
-         * (0x26..0x3d) even when 0x3f0 bits are set on beams/roof tiles.
-         * The PC-only L3 toggle (stick_run) is left out on purpose: verify
-         * held-X running first, then wire the toggle in a separate step. */
+         * 0x3c00000) the original run branch is skipped. Both the original
+         * held run button (PAD_KEY_02, X) and the PC-only L3 run toggle
+         * (stick_run) must keep the run state here, so the run pose applies
+         * and PlyrMapDirAnimeCtrl skips the slow side-step (0x26..0x3d)
+         * even when 0x3f0 bits are set on beams/roof tiles. */
         if (IsLockTblOn(5) == 0
-            && CheckPadNowPlaySe(pad_key[PAD_KEY_02], -1, 0))
+            && (CheckPadNowPlaySe(pad_key[PAD_KEY_02], -1, 0) || stick_run))
         {
             run = 1;
             spd = 1;

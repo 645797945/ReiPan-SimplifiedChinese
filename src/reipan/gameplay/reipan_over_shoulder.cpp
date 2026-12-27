@@ -403,6 +403,17 @@ bool FreeToWalk(const PLYR_WRK *plyr)
            plyr->status != 1 && plyr->status != 3 && plyr->status != 4 &&
            PlayerInHand(plyr) && (plyr->flags2 & (0x3c00000 | 0x3f0)) == 0;
 }
+/* PC: the L3 run toggle must survive kind 2/3/4 terrain (stairs, beams,
+ * roof tiles; flags2 0x3c00000) and direction-object side-step bits
+ * (0x3f0), where FreeToWalk() is false by design. Keep every other
+ * ordinary-control check so script locks, doors and puzzles still
+ * clear the toggle at their existing call sites. */
+static bool FreeForRunToggle(const PLYR_WRK *plyr)
+{
+    return PlayerInOrdinaryControl(plyr) && plyr->mode == PLYR_MODE_NORMAL &&
+           plyr->status != 1 && plyr->status != 3 && plyr->status != 4 &&
+           PlayerInHand(plyr);
+}
 
 /* ---- camera geometry ----------------------------------------------------- */
 
@@ -1524,7 +1535,7 @@ int ReiPan_OverShoulderOwnsMovement(void)
 int ReiPan_OverShoulderMovement(float direction)
 {
     const PLYR_WRK *plyr = Player();
-    if (!g_active || g_pivot_owner != plyr || !FreeToWalk(plyr) || GetSysWrk()->count - g_ctrl_tick > 1u)
+    if (!g_active || g_pivot_owner != plyr || !FreeForRunToggle(plyr) || GetSysWrk()->count - g_ctrl_tick > 1u)
     {
         ResetMovementSample();
         return 0;
