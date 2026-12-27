@@ -1502,12 +1502,14 @@ int PlyrMapDirAnimeCtrl(void)
             ingame_wrk.plyr_wrk->flags2 = f2 & ~(u_long)0x140;
     }
 
-    /* PC: on beams, roof tiles and other direction objects the original
-     * forces slow side-step anime 0x26..0x3d even while the run button is
-     * held. Let the run state (flags2 bit 0) fall through to PlyrAnimeCtrl
-     * so the normal run pose 0x15/0x14 is used, just like on stairs. */
+    /* PC: on kind 2/3/4 map objects (stairs, beams, roof tiles; flags2
+     * 0x3c00000) the original can force slow side-step anime 0x26..0x3d even
+     * while the run button is held. flags2 bit 0 is the run state (spd 1),
+     * so when running on those objects skip the side-step and let
+     * PlyrAnimeCtrl pick the normal run pose 0x15/0x14, as on flat ground. */
     if ((ingame_wrk.plyr_wrk->flags2 & 1) != 0 && IsLockTblOn(5) == 0
-        && (ingame_wrk.plyr_wrk->flags2 & 0x3c00000) == 0)
+        && (ingame_wrk.plyr_wrk->flags2 & 0x3f800) == 0
+        && (ingame_wrk.plyr_wrk->flags2 & 0x3c00000) != 0)
     {
         ingame_wrk.plyr_wrk->flags2 &= ~(u_long)0x3f0;
         static_cast<CharPlayerModel *>(ingame_wrk.plyr_wrk->mdl)->foot_ik = 1;
@@ -2358,10 +2360,10 @@ int PlyrMoveSpeedCtrl(float angle, int stick_run)
     if (consume_pending_stop)
         spd = 0;
 
-    /* PC: holding the run button must stay a run on stairs, beams and roof
-     * tiles. The original drops spd back to walk on turn bits / step-phase
-     * matches / quick turns, which makes LS sprint silently end on any
-     * direction object. Keep run whenever the run input chose it. */
+    /* PC: holding the run button (PAD_KEY_02; X / LS) must stay a run on
+     * stairs, beams and roof tiles. The original drops spd back to walk on
+     * turn bits / step-phase matches / quick turns. Keep run whenever the
+     * run input chose it. */
     if (run && spd == 2)
         spd = 1;
 

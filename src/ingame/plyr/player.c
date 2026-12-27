@@ -2402,11 +2402,6 @@ struct PLYR_ANIME_MOVE { u_long mask; u_long start; u_long cont; };
 static_assert(sizeof(PLYR_ANIME_MOVE) == 0x18, "PLYR_ANIME_MOVE is 0x18 bytes (EE 64-bit words)");
 static const PLYR_ANIME_MOVE plyr_anime_move_tbl[] =
 {
-    /* PC: the original only has walk rows for mot_ terrain zones (flags2
-     * 0x400000 / 0x800000 / 0x2000000), so holding the run button still fell
-     * through to walk anime 0x06/0x05 on stairs, beams and roof tiles. Add
-     * matching run rows using the normal run anime so LS sprint works there. */
-    { 0x400001, 0x15, 0x14 }, { 0x800001, 0x15, 0x14 }, { 0x2000001, 0x15, 0x14 },
     { 0x400002, 0x0c, 0x0b }, { 0x800002, 0x11, 0x10 }, { 0x2000002, 0x92, 0x91 },
     { 0x000001, 0x15, 0x14 }, { 0x000002, 0x06, 0x05 },
     { 0xffffffff, 0, 0 },
