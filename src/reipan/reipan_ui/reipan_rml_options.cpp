@@ -367,7 +367,7 @@ Row RestorePageDefaults(std::function<void()> restore)
     });
 }
 
-/* What the three layouts of pad_key_cfg (system/pad/pad_ctrl.c) put on the
+/* What the layouts of pad_key_cfg (system/pad/pad_ctrl.c) put on the
  * camera's buttons. */
 std::string ButtonLayoutHelp()
 {
@@ -378,9 +378,12 @@ std::string ButtonLayoutHelp()
                "picture and Circle a lens shot."),
         UiText("Type C: R1 raises the Camera Obscura, Cross takes the picture and "
                "Triangle or L1 a lens shot."),
+        UiText("Type D: A confirms, B cancels, LT raises the Camera Obscura, RT takes "
+               "the picture (hold to charge), LB switches lens slots, RB fires a lens "
+               "shot, Y flashes."),
     };
-    const int layout = std::clamp((int)GameOptions().pad_cfg, 0, 2);
-    return std::string(UiText("The game's three button layouts. ")) + kLayouts[layout];
+    const int layout = std::clamp((int)GameOptions().pad_cfg, 0, 3);
+    return std::string(UiText("The game's button layouts. ")) + kLayouts[layout];
 }
 
 Page GamePage()
@@ -1349,8 +1352,9 @@ Page ControlsPage()
         [] { return GameOptions().b13 != 0 ? 1 : 0; },
         [](int value) { GameOptions().b13 = (u_char)value; }));
     rows.push_back(Choice(
-        "Button layout", ButtonLayoutHelp, {"Type A", "Type B", "Type C"},
-        [] { return std::clamp((int)GameOptions().pad_cfg, 0, 2); },
+        "Button layout", ButtonLayoutHelp,
+        {"Type A", "Type B", "Type C", "Type D"},
+        [] { return std::clamp((int)GameOptions().pad_cfg, 0, 3); },
         [](int value) { GameOptions().pad_cfg = (signed char)value; }));
 
     auto deadzone = [](const char *label, int *setting) {
