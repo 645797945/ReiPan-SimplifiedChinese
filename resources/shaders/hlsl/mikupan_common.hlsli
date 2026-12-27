@@ -113,6 +113,12 @@ cbuffer MikuPanUniforms : register(b0, REIPAN_UNIFORM_SPACE)
     float4 uDither041Uv1;
     float4 uDither041Uv2;
     float4 uDither041Meta;
+
+    // x = PS2 alpha correction for an HD-pack BC7 replacement:
+    // 0 verbatim, 1 normalise (a <= 127 -> a << 1, else 0xff),
+    // 2 force opaque (solid source or TCC=0).  Mirrors SpriteUniformBlock::hdAlpha;
+    // appended so bytecode built before it still reads every field above.
+    float4 uHdAlpha;
 };
 
 // GS alpha test.  Returns true when the fragment should be thrown away, which
@@ -496,6 +502,21 @@ float3 ToBlackWhite(float3 color)
 float3 ApplyBlackWhiteLightOnly(float3 color)
 {
     return uFlags2.x != 0 ? ToBlackWhite(color) : color;
+}
+
+// CPU-side equivalent of the HD-pack alpha normalisation, applied at sample
+// time so the BC7 blocks can be uploaded verbatim without a full RGBA8 decode.
+float MikuPanHdAlphaFix(float a)
+{
+    if (uHdAlpha.x >= 1.5)
+    {
+        return 1.0;
+    }
+    if (uHdAlpha.x >= 0.5)
+    {
+        return a <= (127.0 / 255.0) ? saturate(a * 2.0) : 1.0;
+    }
+    return a;
 }
 
 #endif
