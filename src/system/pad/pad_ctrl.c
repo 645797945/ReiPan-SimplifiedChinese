@@ -41,6 +41,11 @@ u_int pad_key_cfg[PAD_KEY_CFG_NUM][PAD_KEY_NUM] =
         0x0080, 0x0001, 0x0010, 0x0004, 0x0001, 0x0002, 0x0004, 0x0008, 0x0020, 0x0010,
         0x0004, 0x0002, 0x0002, 0x0200, 0x0400, 0x0100,
     },
+    {
+        0x0040, 0x0020, 0x0080, 0x0001, 0x0001, 0x0081, 0x0002, 0x0002, 0x0040, 0x0800,
+        0x0080, 0x0004, 0x0004, 0x0008, 0x0004, 0x0008, 0x0001, 0x0002, 0x0010, 0x0008,
+        0x0008, 0x0004, 0x0004, 0x0400, 0x0200, 0x0100,
+    },
 };
 
 static int pad_lock[2];                 // sdata 0x373770 (gp+0x280)
@@ -192,7 +197,9 @@ void PadLockReset(int pad)
 // FF3 0x002259b8.
 void PadKeyUpdate(void)
 {
-    const u_int *src = pad_key_cfg[GetOptionWrk()->now.pad_cfg];
+    const signed char cfg = GetOptionWrk()->now.pad_cfg;
+    const int index = (cfg >= 0 && cfg < PAD_KEY_CFG_NUM) ? cfg : 0;
+    const u_int *src = pad_key_cfg[index];
 
     for (int i = 0; i < PAD_KEY_NUM; i++)
         pad_key[i] = src[i];
