@@ -298,6 +298,7 @@ typedef struct ReiPan_Config
     int right_stick_deadzone;
     int minimap;             /* the rooms round the player, in play, [game] */
     float ladder_speed;      /* climb speed multiplier on ladders (mode 5), [game] */
+    int pad_cfg;             /* button layout 0..3, -1 = use the game setting, [game] */
 } ReiPan_Config;
 
 #define REIPAN_STICK_DEADZONE_MAX 50
