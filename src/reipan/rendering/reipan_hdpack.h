@@ -46,6 +46,8 @@ LoadResult LoadBc7(sceGsTex0 *tex0, std::vector<unsigned char> &bc7,
                    uint32_t &out_id);
 /* Record a successful upload.  Required for handle de-duplication. */
 void MarkUploaded(uint32_t id, int width, int height);
+/* Whether HD replacements carry their own mip chain (REIPAN_HDPACK_MIP). */
+bool UseMipmaps();
 /* Print the final tally. */
 void Shutdown();
 }
