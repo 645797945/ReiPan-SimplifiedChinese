@@ -70,6 +70,9 @@ bool g_loose = false;
 int g_alpha_mode = 1;
 /* Set REIPAN_HDPACK_RGBA8=1 for the original CPU-decoded RGBA8 pipeline. */
 bool g_rgba8_fallback = false;
+/* HD DDS files are standalone images (unlike the packed GS sheets), so they
+ * can carry a real mip chain.  Set REIPAN_HDPACK_MIP=0 for single-level BC7. */
+bool g_mipmaps = true;
 /* One GPU texture per DDS, shared by every GS hash that maps to it.  Keyed by
  * the candidate's numeric id so a repeated hit needs no path lookup. */
 std::unordered_map<uint32_t, std::pair<int, int>> g_uploaded;
@@ -150,7 +153,8 @@ void Report()
             g_skipped_cap, g_alpha_pixels, g_source_opaque_textures,
             (double)g_resident_bytes / (1024.0 * 1024.0),
             (double)ResidentCap() / (1024.0 * 1024.0),
-            g_rgba8_fallback ? " (RGBA8)" : " (BC7)");
+            g_rgba8_fallback ? " (RGBA8)" :
+                (g_mipmaps ? " (BC7+mip)" : " (BC7)"));
 }
 
 /* Read the DDS header and its BC7 blocks without decoding them.  The GPU
@@ -397,6 +401,8 @@ void Init()
     }
     const char *rgba8 = std::getenv("REIPAN_HDPACK_RGBA8");
     if (rgba8 != nullptr && rgba8[0] == '1') g_rgba8_fallback = true;
+    const char *mip = std::getenv("REIPAN_HDPACK_MIP");
+    if (mip != nullptr && mip[0] == '0') g_mipmaps = false;
 
     std::filesystem::path dir;
     const char *override_dir = std::getenv("REIPAN_HDPACK_DIR");
@@ -465,7 +471,8 @@ void Init()
                 (g_alpha_mode == 1 ? "match-source" :
                     (g_alpha_mode == 2 ? "force-opaque" : "normalize")),
             (unsigned long long)(ResidentCap() / (1024ull * 1024ull)),
-            g_rgba8_fallback ? "RGBA8 fallback" : "BC7 direct");
+            g_rgba8_fallback ? "RGBA8 fallback" :
+                (g_mipmaps ? "BC7 direct + HD mipmaps" : "BC7 direct"));
 }
 
 void Probe(sceGsTex0 *tex0)
@@ -616,7 +623,11 @@ LoadResult LoadBc7(sceGsTex0 *tex0, std::vector<unsigned char> &bc7,
     }
 
     alpha_mode = ComputeBc7AlphaMode(tex0);
-    g_resident_bytes += bc7.size();
+    /* The compressed blocks are only a staging source; the resident GPU
+     * texture is RGBA8 with a full mip chain when HD mipmaps are enabled. */
+    g_resident_bytes += g_mipmaps
+        ? (size_t)width * (size_t)height * 5u
+        : bc7.size();
     ++g_loads;
     if (g_logged_replaced < 20)
     {
@@ -691,7 +702,7 @@ LoadResult Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
         }
     }
 
-    g_resident_bytes += rgba.size();
+    g_resident_bytes += rgba.size() + (g_mipmaps ? rgba.size() / 3u : 0u);
     ++g_loads;
     if (g_logged_replaced < 20)
     {
@@ -701,6 +712,11 @@ LoadResult Load(sceGsTex0 *tex0, std::vector<unsigned char> &rgba,
     }
     out_id = c->id;
     return kNewPixels;
+}
+
+bool UseMipmaps()
+{
+    return g_mipmaps;
 }
 
 void MarkUploaded(uint32_t id, int width, int height)
