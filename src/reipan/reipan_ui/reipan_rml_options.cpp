@@ -1355,7 +1355,11 @@ Page ControlsPage()
         "Button layout", ButtonLayoutHelp,
         {"Type A", "Type B", "Type C", "Type D"},
         [] { return std::clamp((int)GameOptions().pad_cfg, 0, 3); },
-        [](int value) { GameOptions().pad_cfg = (signed char)value; }));
+        [](int value) {
+            GameOptions().pad_cfg = (signed char)value;
+            reipan_config.pad_cfg = value;
+            ReiPan_ConfigSave();
+        }));
 
     auto deadzone = [](const char *label, int *setting) {
         Row row = Slider(label, Fixed("Ignore stick drift near the center. 0% keeps the original response."),
@@ -1526,6 +1530,7 @@ Page ControlsPage()
         GameOptions().b12 = defaults.now.b12;
         GameOptions().b13 = defaults.now.b13;
         GameOptions().pad_cfg = defaults.now.pad_cfg;
+        reipan_config.pad_cfg = ReiPan_ConfigGetDefaults()->pad_cfg;
 
         const auto &config = *ReiPan_ConfigGetDefaults();
         reipan_config.finder_dpad_mode = config.finder_dpad_mode;
