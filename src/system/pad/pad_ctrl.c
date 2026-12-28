@@ -16,6 +16,8 @@
 #include "outgame/option.h"             // GetOptionWrk (button layout setting)
 #include "system/pad/pad.h"
 #include "ingame/menu/menu_mouse.h"    // PC: the mouse in menus
+#include "main/gphase.h"               // GetGPhaseCtrl (phase 23)
+#include "reipan/reipan_config.h"      // reipan_config.pad_cfg, ReiPan_ConfigSave
 
 // ──────────────────────────────────────────────────────────────────────
 // Data
@@ -197,7 +199,39 @@ void PadLockReset(int pad)
 // FF3 0x002259b8.
 void PadKeyUpdate(void)
 {
-    const signed char cfg = GetOptionWrk()->now.pad_cfg;
+    OPTION_WRK *opt = GetOptionWrk();
+    static signed char last_cfg = -1;
+
+    /* The memory-card save only stores OPTION_DAT on a game save, so a layout
+     * picked in the PC settings menu would otherwise be lost on restart.  Keep
+     * it in reipan.ini and reapply it if a save load restores an older value. */
+    if (last_cfg < 0)
+    {
+        if (reipan_config.pad_cfg >= 0 && reipan_config.pad_cfg < PAD_KEY_CFG_NUM)
+            opt->now.pad_cfg = (signed char)reipan_config.pad_cfg;
+        last_cfg = opt->now.pad_cfg;
+    }
+    else if (opt->now.pad_cfg != last_cfg)
+    {
+        const GPHASE_CTRL *phase = GetGPhaseCtrl();
+        if (phase != nullptr && phase->leaf != nullptr &&
+            phase->leaf->id == 23 && opt->now.pad_cfg >= 0 &&
+            opt->now.pad_cfg < PAD_KEY_CFG_NUM)
+        {
+            /* Changed in the game's own button-layout screen: persist it. */
+            reipan_config.pad_cfg = opt->now.pad_cfg;
+            ReiPan_ConfigSave();
+        }
+        else if (reipan_config.pad_cfg >= 0 &&
+                 reipan_config.pad_cfg < PAD_KEY_CFG_NUM)
+        {
+            /* A memory-card load overwrote it: reapply the PC setting. */
+            opt->now.pad_cfg = (signed char)reipan_config.pad_cfg;
+        }
+        last_cfg = opt->now.pad_cfg;
+    }
+
+    const signed char cfg = opt->now.pad_cfg;
     const int index = (cfg >= 0 && cfg < PAD_KEY_CFG_NUM) ? cfg : 0;
     const u_int *src = pad_key_cfg[index];
 
