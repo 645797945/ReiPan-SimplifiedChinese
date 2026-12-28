@@ -109,6 +109,9 @@ struct PendingTextureUpload
      * than pixels.  0 means the ordinary tightly packed RGBA8 layout. */
     bool compressed = false;
     bool hd_pack = false;
+    /* Temporary BC7 texture used to blit level 0 into the mipped RGBA8
+     * HD target; released once the mip chain has been generated. */
+    SDL_GPUTexture *blit_source = nullptr;
     Uint32 source_row_bytes = 0;
     Uint32 source_rows = 0;
     std::vector<unsigned char> rgba;
@@ -5929,11 +5932,29 @@ bool UploadTexturePixels(SDL_GPUTexture *texture, const unsigned char *rgba,
     return submitted;
 }
 
+/* Number of mip levels for an HD replacement, down to 32x32.  GS-decoded
+ * pages stay single-level because they are packed atlases (level 1 would
+ * bleed into neighbouring sub-images); an HD DDS is a standalone image and
+ * can safely carry its own chain. */
+Uint32 HdMipLevelCount(int width, int height)
+{
+    Uint32 levels = 1;
+    while (levels < 16 &&
+           ((width >> (levels - 1)) > 32 ||
+            (height >> (levels - 1)) > 32))
+    {
+        ++levels;
+    }
+    return levels;
+}
+
 SDL_GPUTexture *CreateTextureResource(
     int width, int height,
-    SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM)
+    SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+    Uint32 levels = 1,
+    Uint32 usage = SDL_GPU_TEXTUREUSAGE_SAMPLER)
 {
-    if (width <= 0 || height <= 0)
+    if (width <= 0 || height <= 0 || levels == 0)
     {
         return nullptr;
     }
@@ -5941,11 +5962,11 @@ SDL_GPUTexture *CreateTextureResource(
     SDL_GPUTextureCreateInfo info{};
     info.type = SDL_GPU_TEXTURETYPE_2D;
     info.format = format;
-    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.usage = usage;
     info.width = (Uint32)width;
     info.height = (Uint32)height;
     info.layer_count_or_depth = 1;
-    info.num_levels = 1;
+    info.num_levels = levels;
     info.sample_count = SDL_GPU_SAMPLECOUNT_1;
 
     SDL_GPUTexture *texture = SDL_CreateGPUTexture(g_device, &info);
@@ -5987,10 +6008,38 @@ SDL_GPUTexture *CreatePendingHdTexture(
     int width, int height, std::vector<unsigned char> &bytes,
     bool compressed, unsigned char alpha_mode)
 {
-    SDL_GPUTexture *texture = CreateTextureResource(
-        width, height,
-        compressed ? SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM
-                   : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    const bool mipmaps = ReiPanHdPack::UseMipmaps();
+    SDL_GPUTexture *texture = nullptr;
+    SDL_GPUTexture *blit_source = nullptr;
+    if (mipmaps)
+    {
+        /* The resident HD texture is RGBA8 with a generated mip chain.  When
+         * the source bytes are BC7, upload them into a single-level BC7
+         * staging texture and blit level 0 into this target below; the CPU
+         * still never decodes a DDS. */
+        texture = CreateTextureResource(
+            width, height, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+            HdMipLevelCount(width, height),
+            SDL_GPU_TEXTUREUSAGE_SAMPLER |
+                SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+        if (texture != nullptr && compressed)
+        {
+            blit_source = CreateTextureResource(
+                width, height, SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM);
+            if (blit_source == nullptr)
+            {
+                SDL_ReleaseGPUTexture(g_device, texture);
+                return nullptr;
+            }
+        }
+    }
+    else
+    {
+        texture = CreateTextureResource(
+            width, height,
+            compressed ? SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM
+                       : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    }
     if (texture == nullptr)
     {
         return nullptr;
@@ -6003,6 +6052,7 @@ SDL_GPUTexture *CreatePendingHdTexture(
     pending.height = (Uint32)height;
     pending.compressed = compressed;
     pending.hd_pack = true;
+    pending.blit_source = blit_source;
     if (compressed)
     {
         pending.source_row_bytes = (Uint32)(((width + 3) / 4) * 16);
@@ -6017,6 +6067,10 @@ SDL_GPUTexture *CreatePendingHdTexture(
     }
     catch (const std::bad_alloc &)
     {
+        if (pending.blit_source != nullptr)
+        {
+            SDL_ReleaseGPUTexture(g_device, pending.blit_source);
+        }
         SDL_ReleaseGPUTexture(g_device, texture);
         return nullptr;
     }
@@ -6469,7 +6523,8 @@ TextureUploadResult UploadPendingTextures(SDL_GPUCommandBuffer *cmd)
             src.rows_per_layer = pending.height;
 
             SDL_GPUTextureRegion dst{};
-            dst.texture = pending.texture;
+            dst.texture = pending.blit_source != nullptr
+                ? pending.blit_source : pending.texture;
             dst.mip_level = 0;
             dst.layer = 0;
             dst.x = 0;
@@ -6483,6 +6538,47 @@ TextureUploadResult UploadPendingTextures(SDL_GPUCommandBuffer *cmd)
         }
         SDL_EndGPUCopyPass(copy);
         result.transfers.push_back(transfer);
+
+        /* Generate HD mip chains in the same command buffer, after the copy
+         * pass and before the frame's draws.  Blitting level 0 from BC7 into
+         * the RGBA8 target happens on the GPU; SDL3's mip generator then
+         * fills the remaining levels with linear box filtering.  The BC7
+         * staging texture can be released now: D3D12 defers destruction
+         * until the submitted command buffer has finished. */
+        for (const TextureUploadSlice &slice : slices)
+        {
+            PendingTextureUpload &pending =
+                g_pending_texture_uploads[slice.pending_index];
+            if (!pending.hd_pack) continue;
+            if (pending.blit_source != nullptr)
+            {
+                SDL_GPUBlitInfo blit{};
+                blit.source.texture = pending.blit_source;
+                blit.source.mip_level = 0;
+                blit.source.layer_or_depth_plane = 0;
+                blit.source.x = 0;
+                blit.source.y = 0;
+                blit.source.w = pending.width;
+                blit.source.h = pending.height;
+                blit.destination.texture = pending.texture;
+                blit.destination.mip_level = 0;
+                blit.destination.layer_or_depth_plane = 0;
+                blit.destination.x = 0;
+                blit.destination.y = 0;
+                blit.destination.w = pending.width;
+                blit.destination.h = pending.height;
+                blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+                blit.filter = SDL_GPU_FILTER_LINEAR;
+                SDL_BlitGPUTexture(cmd, &blit);
+                SDL_GenerateMipmapsForGPUTexture(cmd, pending.texture);
+                SDL_ReleaseGPUTexture(g_device, pending.blit_source);
+                pending.blit_source = nullptr;
+            }
+            else if (ReiPanHdPack::UseMipmaps())
+            {
+                SDL_GenerateMipmapsForGPUTexture(cmd, pending.texture);
+            }
+        }
 
         /* Keep looping until the queue is empty.  Each iteration is a bounded
          * <=32 MiB transfer buffer / copy pass, but all of them share this one
