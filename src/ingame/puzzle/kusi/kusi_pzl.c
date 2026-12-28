@@ -52,7 +52,7 @@ static int kusi_cap_on;                 // sbss 0x373878: KusiCapIsOn
 #define PAD_RIGHT_BTN       0x2000
 #define PAD_DOWN_BTN        0x4000
 #define PAD_LEFT_BTN        0x8000
-#define PAD_CIRCLE_BTN      0x20
+#define PAD_CIRCLE_BTN      pad_key[PAD_KEY_CIRCLE]
 
 // A phase-12 message (puzzle.c's one_Story_PuzzleNoItem fills it the same way).
 // PC: a shared helper; FF3 fills the stack param inline in each of its three
