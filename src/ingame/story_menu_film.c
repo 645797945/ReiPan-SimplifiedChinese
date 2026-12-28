@@ -63,7 +63,7 @@
 #define FILM_SE_BUZZER  0x1a9b0002
 #define FILM_SE_OK      0x1a9b0003
 
-#define FILM_PAD_DELETE 0x20            // circle: ask to delete the photo
+#define FILM_PAD_DELETE pad_key[PAD_KEY_CIRCLE] // circle action: ask to delete the photo
 #define FILM_PAD_SORT   0x80            // square: open / close the sort menu
 
 // The menu's steps (FilmMenuMain).
