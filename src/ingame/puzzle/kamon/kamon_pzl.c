@@ -45,7 +45,7 @@ static const char kamon_label_in[]   = "in";    // sdata 0x371f38
 
 #define PAD_RIGHT_BTN       0x2000
 #define PAD_LEFT_BTN        0x8000
-#define PAD_CIRCLE_BTN      0x20
+#define PAD_CIRCLE_BTN      pad_key[PAD_KEY_CIRCLE]
 
 // A phase-12 message (puzzle.c's one_Story_PuzzleNoItem fills it the same way).
 // PC: a shared helper; FF3 fills the stack param inline in each of its four
