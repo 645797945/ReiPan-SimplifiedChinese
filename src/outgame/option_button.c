@@ -255,11 +255,11 @@ int one_OptionButton(void)
                 return 0;
             }
 
-            // Left (0x8000) / right (0x2000), repeated: the layout 0..2, wrapping.
+            // Left (0x8000) / right (0x2000), repeated: the layout 0..3, wrapping.
             if (!CheckPadRptPlaySe(0xa000, -1, 0))
                 return 0;
             opt = GetOptionWrk();
-            opt->now.pad_cfg = (signed char)CsrMoveUpDownSe(opt->now.pad_cfg, 0, 3, 0x2000, 0x8000, 1,
+            opt->now.pad_cfg = (signed char)CsrMoveUpDownSe(opt->now.pad_cfg, 0, 4, 0x2000, 0x8000, 1,
                                                             OPTION_BUTTON_SE_MOVE);
             return 0;
         }
