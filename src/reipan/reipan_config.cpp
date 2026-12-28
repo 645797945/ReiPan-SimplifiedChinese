@@ -209,6 +209,7 @@ static constexpr ReiPan_Config kDefaultConfig = {
     /* .right_stick_deadzone = */ 0,
     /* .minimap             = */ 0,
     /* .ladder_speed          = */ 1.6f,
+    /* .pad_cfg               = */ -1,
 };
 
 ReiPan_Config reipan_config = kDefaultConfig;
@@ -1553,6 +1554,9 @@ static void ConfigLoadOnce(void)
     ReadFloat("game", "ladder_speed", &reipan_config.ladder_speed);
     reipan_config.ladder_speed =
         std::clamp(reipan_config.ladder_speed, 1.0f, 2.5f);
+    ReadInt("game", "pad_cfg", &reipan_config.pad_cfg);
+    if (reipan_config.pad_cfg < -1 || reipan_config.pad_cfg > 3)
+        reipan_config.pad_cfg = -1;
     reipan_config.left_stick_deadzone =
         std::clamp(reipan_config.left_stick_deadzone, 0, REIPAN_STICK_DEADZONE_MAX);
     reipan_config.right_stick_deadzone =
@@ -1758,7 +1762,12 @@ std::string BuildGameSection()
            ";   held. 1.0 is the original, up to 2.5. Also adjustable live in\n"
            ";   the in-game Game options menu.\n"
            "ladder_speed = " +
-           std::to_string(reipan_config.ladder_speed) + "\n";
+           std::to_string(reipan_config.ladder_speed) + "\n" +
+           "\n; Button layout: -1 uses the game's own setting, 0..2 are Type A..C,\n"
+           ";   3 is Type D (modern gamepad: A confirm, B cancel, LT/RT camera).\n"
+           ";   Also adjustable live in the in-game Game options menu.\n"
+           "pad_cfg = " +
+           std::to_string(reipan_config.pad_cfg) + "\n";
 }
 
 } // namespace
@@ -2290,6 +2299,7 @@ int ReiPan_ConfigRestorePortDefaults(void)
     reipan_config.right_stick_deadzone = kDefaultConfig.right_stick_deadzone;
     reipan_config.minimap = kDefaultConfig.minimap;
     reipan_config.ladder_speed = kDefaultConfig.ladder_speed;
+    reipan_config.pad_cfg = kDefaultConfig.pad_cfg;
     ReiPan_ConfigApply();
     return ReiPan_ConfigCaptureAndSave();
 }
