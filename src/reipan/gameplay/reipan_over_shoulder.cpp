@@ -415,6 +415,18 @@ bool FreeToWalk(const PLYR_WRK *plyr)
     return CanRequestRun(plyr) && (plyr->flags2 & 0x3f0) == 0;
 }
 
+/* PC fork: CanRequestRun() excludes kind 2/3/4 map objects (flags2
+ * 0x3c00000 -- stairs, beams, roof tiles), which stops the L3 run toggle
+ * from ever flipping there.  PlyrMoveSpeedCtrl() handles running on those
+ * objects (both the held X button and the L3 toggle), so keep every ordinary
+ * control check here but let the toggle survive that terrain bit. */
+static bool FreeForRunToggle(const PLYR_WRK *plyr)
+{
+    return PlayerInOrdinaryControl(plyr) && plyr->mode == PLYR_MODE_NORMAL &&
+           plyr->status != 1 && plyr->status != 3 && plyr->status != 4 &&
+           PlayerInHand(plyr);
+}
+
 /* ---- camera geometry ----------------------------------------------------- */
 
 void TargetPivot(float out[3])
@@ -1544,7 +1556,7 @@ int ReiPan_OverShoulderOwnsMovement(void)
 int ReiPan_OverShoulderMovement(float direction)
 {
     const PLYR_WRK *plyr = Player();
-    if (!g_active || g_pivot_owner != plyr || !CanRequestRun(plyr) || GetSysWrk()->count - g_ctrl_tick > 1u)
+    if (!g_active || g_pivot_owner != plyr || !FreeForRunToggle(plyr) || GetSysWrk()->count - g_ctrl_tick > 1u)
     {
         ResetMovementSample();
         return 0;
