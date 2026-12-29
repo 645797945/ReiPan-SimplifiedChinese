@@ -220,11 +220,15 @@ int   g_blend = 0;
 float g_blend_p[3];
 float g_blend_i[3];
 
-/* The heading the left stick is relative to; held across a cut until the
- * stick is let go. */
+/* Match the game's 12-disc-frame camera change window. Only a direction
+ * held into a stock shot needs protecting from a sudden reversal. */
+constexpr unsigned kCutHoldTicks = 12 * kGameTicksPerDiscFrame;
 float g_move_ref = 0.0f;
 int   g_move_latched = 0;
 int   g_move_src_prev = -1;
+u_int g_move_tick = 0;
+u_int g_cut_tick = 0;
+float g_cut_input = 10.0f;
 
 struct ShoulderMovement
 {
@@ -397,11 +401,18 @@ int PlayerInHand(const PLYR_WRK *plyr)
     return !IsLockTblOn(3) && !IsLockTblOn(4) && !IsPadLocked(0);
 }
 
-bool FreeToWalk(const PLYR_WRK *plyr)
+bool CanRequestRun(const PLYR_WRK *plyr)
 {
     return PlayerInOrdinaryControl(plyr) && plyr->mode == PLYR_MODE_NORMAL &&
            plyr->status != 1 && plyr->status != 3 && plyr->status != 4 &&
-           PlayerInHand(plyr) && (plyr->flags2 & (0x3c00000 | 0x3f0)) == 0;
+           PlayerInHand(plyr) && (plyr->flags2 & 0x3c00000) == 0;
+}
+
+bool FreeToWalk(const PLYR_WRK *plyr)
+{
+    // Direction objects have their own up/down run animations. Only the
+    // ordinary turn and finder logic needs to exclude those steps.
+    return CanRequestRun(plyr) && (plyr->flags2 & 0x3f0) == 0;
 }
 
 /* ---- camera geometry ----------------------------------------------------- */
@@ -1097,16 +1108,20 @@ void ApplyBlend(float p[3], float t_i[3])
     g_blend--;
 }
 
-void UpdateMoveReference(float stock_yaw, int stick_held)
+void UpdateMoveReference(float stock_yaw, float direction)
 {
     const int   source = g_active ? 0 : 1;
     const float reference = g_active ? g_yaw : stock_yaw;
-
-    if (g_move_src_prev >= 0 && source != g_move_src_prev && stick_held)
+    const u_int now = GetSysWrk()->count;
+    const bool continuous = direction != 10.0f && now - g_move_tick == 1u;
+    if (continuous && !g_active && g_move_src_prev == 0 &&
+        g_game_camera == REIPAN_OTS_CAM_EVENT)
     {
         g_move_latched = 1;
+        g_cut_tick = now;
     }
-    if (!stick_held)
+    if (!continuous || g_active || now - g_cut_tick >= kCutHoldTicks ||
+        fabsf(Wrap(direction - g_cut_input)) > Deg(8.0f))
     {
         g_move_latched = 0;
     }
@@ -1114,7 +1129,10 @@ void UpdateMoveReference(float stock_yaw, int stick_held)
     {
         g_move_ref = g_movement.hold_direction ? g_movement.turn_start : reference;
     }
-    g_move_src_prev = source;
+    if (!g_move_latched)
+        g_cut_input = direction;
+    g_move_tick = now;
+    g_move_src_prev = direction == 10.0f ? -1 : source;
 }
 
 } // namespace
@@ -1414,6 +1432,8 @@ void ReiPan_OverShoulderCameraCtrl(void)
     if (!g_was_active || g_pivot_owner != plyr)
     {
         g_movement = {};
+        g_move_latched = 0;
+        g_move_src_prev = -1;
         if (FirstPerson())
         {
             ActivateFirstPerson();
@@ -1524,7 +1544,7 @@ int ReiPan_OverShoulderOwnsMovement(void)
 int ReiPan_OverShoulderMovement(float direction)
 {
     const PLYR_WRK *plyr = Player();
-    if (!g_active || g_pivot_owner != plyr || !FreeToWalk(plyr) || GetSysWrk()->count - g_ctrl_tick > 1u)
+    if (!g_active || g_pivot_owner != plyr || !CanRequestRun(plyr) || GetSysWrk()->count - g_ctrl_tick > 1u)
     {
         ResetMovementSample();
         return 0;
@@ -1547,7 +1567,7 @@ int ReiPan_OverShoulderMovement(float direction)
         g_movement.turn_ticks = 0;
         return 0;
     }
-    const bool backward = moving && fabsf(direction) >= Deg(135.0f);
+    const bool backward = moving && (plyr->flags2 & 0x3f0) == 0 && fabsf(direction) >= Deg(135.0f);
     if (!moving || fabsf(Wrap(direction - g_movement.turn_input)) > Deg(35.0f))
         g_movement.hold_direction = false;
 
@@ -1586,7 +1606,7 @@ float ReiPan_OverShoulderTurnLimit(void)
     return 0.16929692f;
 }
 
-int ReiPan_OverShoulderMoveYaw(float stock_yaw, int stick_held, float *yaw)
+int ReiPan_OverShoulderMoveYaw(float stock_yaw, float direction, float *yaw)
 {
     EnsureSettings();
     if (!g_set.enabled)
@@ -1598,13 +1618,13 @@ int ReiPan_OverShoulderMoveYaw(float stock_yaw, int stick_held, float *yaw)
     if (ResumingAtDoor())
     {
         g_resume_valid = 0;
-        g_move_src_prev = 0;
+        g_move_src_prev = -1;
         g_move_latched = 0;
         g_move_ref = Player()->rot[1];
         *yaw = g_move_ref;
         return 1;
     }
-    UpdateMoveReference(stock_yaw, stick_held);
+    UpdateMoveReference(stock_yaw, direction);
     if (!g_active && !g_move_latched)
     {
         return 0;
@@ -1647,7 +1667,7 @@ int ReiPan_FirstPersonWalks(void)
     return FirstPerson() && ReiPan_OverShoulderOwnsMovement();
 }
 
-void ReiPan_FirstPersonLook(int stick_held)
+void ReiPan_FirstPersonLook(float direction)
 {
     PLYR_WRK *plyr = Player();
 
@@ -1669,7 +1689,7 @@ void ReiPan_FirstPersonLook(int stick_held)
     }
 
     /* Should an event's shot cut in, the held stick keeps this heading. */
-    UpdateMoveReference(g_yaw, stick_held);
+    UpdateMoveReference(g_yaw, direction);
 }
 
 int ReiPan_FirstPersonView(float *pitch, float *yaw)

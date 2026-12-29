@@ -1552,8 +1552,17 @@ void PlyrMoveDirCtrl(void)
 
     // A backward input can start the game's turn animation before the run
     // press arrives. Keep sampling the stick through that animation in OTS.
+    const bool shoulder = ReiPan_OverShoulderOwnsMovement() != 0;
+    // A stock event shot may have left tank-only flags behind. This path
+    // never advances a tank quick turn, and either flag zeros root motion.
+    if (shoulder && (plyr->flags2 & 0x4000400) != 0)
+    {
+        if (plyr->flags2 & 0x400)
+            plyr->flags2 &= ~(u_long)0x3f800;
+        plyr->flags2 &= ~(u_long)0x4000400;
+    }
     const bool turning = (plyr->flags2 & 0x3f800) != 0;
-    if (plyr->mode != PLYR_MODE_11 && (!turning || ReiPan_OverShoulderOwnsMovement()))
+    if (plyr->mode != PLYR_MODE_11 && (!turning || shoulder))
         ang = PlyrGetStickAngle();
     const int stick_run = ReiPan_OverShoulderMovement(ang);
     if (turning)
@@ -1572,12 +1581,12 @@ void PlyrMoveDirCtrl(void)
     // shoulder offset skews), and it never cuts, so no cut hold applies.
     ots = 0;
     if (ang == 10.0f)
-        (void)ReiPan_OverShoulderMoveYaw(0.0f, 0, &ots_yaw);
+        (void)ReiPan_OverShoulderMoveYaw(0.0f, ang, &ots_yaw);
 
     if (ang != 10.0f)
     {
         GetTrgtRot(gra3dGetCamera()->matCoord[3], ingame_wrk.plyr_wrk->pos, cam_rot, 2);
-        if (ReiPan_OverShoulderMoveYaw(cam_rot[1], 1, &ots_yaw))
+        if (ReiPan_OverShoulderMoveYaw(cam_rot[1], ang, &ots_yaw))
         {
             cam_rot[1] = ots_yaw;
             ots = 1;
@@ -1671,7 +1680,7 @@ void PlyrFirstPersonMoveCtrl(void)
     if (plyr->mode != PLYR_MODE_11)
         ang = PlyrGetStickAngle();
     stick_run = ReiPan_OverShoulderMovement(ang);
-    ReiPan_FirstPersonLook(ang != 10.0f);
+    ReiPan_FirstPersonLook(ang);
     PlyrMoveSpeedCtrl(ang, stick_run);
 
     if (ang != 10.0f)
@@ -2374,7 +2383,8 @@ void PlyrTurnStart(float dir, PLYR_WRK *plyr)
     RotLimitChk(&d);
     ingame_wrk.plyr_wrk->flags2 &= ~(u_long)0x3f800;
 
-    if ((PlyrOnMapDirObj() == 0 && GetOptionWrk()->now.b11 == 0) || GetOptionWrk()->now.b11 == 1)
+    const bool tank = GetOptionWrk()->now.b11 == 1 && !ReiPan_OverShoulderOwnsMovement();
+    if (tank || !PlyrOnMapDirObj())
     {
         if (cur->anime_no < 5)
             ingame_wrk.plyr_wrk->flags2 |= 0x800;
@@ -2401,7 +2411,7 @@ void PlyrTurnStart(float dir, PLYR_WRK *plyr)
         ingame_wrk.plyr_wrk->flags2 |= side;
     }
 
-    if (GetOptionWrk()->now.b11 == 1)
+    if (tank)
     {
         t = 0.0f;
         if (PlyrOnMapDirObj())
