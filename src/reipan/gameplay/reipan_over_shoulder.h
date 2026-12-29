@@ -128,11 +128,10 @@ int ReiPan_OverShoulderMovement(float direction);
 float ReiPan_OverShoulderTurnLimit(void);
 
 /* PlyrMoveDirCtrl(): the heading the left stick is relative to.  `stock_yaw`
- * is the game's own (camera towards the player), `stick_held` whether the
- * stick is pushed.  Returns non-zero and sets *yaw when this camera decides
- * it; across a cut to or from another camera the old heading holds until
- * the stick is let go, so a cut never turns the player round. */
-int ReiPan_OverShoulderMoveYaw(float stock_yaw, int stick_held, float *yaw);
+ * is the game's own (camera towards the player). Direction is the stick
+ * angle or 10 for neutral. Keep a held heading briefly on entering an event
+ * shot, releasing it on steering, neutral or return to the shoulder. */
+int ReiPan_OverShoulderMoveYaw(float stock_yaw, float direction, float *yaw);
 
 /* PlyrFinderModeStart(): ordinary callers open where this camera looked.
  * A manual gamepad entry keeps the player's facing and queues a yaw sync until
@@ -149,8 +148,8 @@ int ReiPan_OverShoulderHidePlayer(void);
 int ReiPan_FirstPersonWalks(void);
 
 /* PlyrFirstPersonMoveCtrl(): the right stick and the mouse turn her and tilt
- * the view.  `stick_held` as in ReiPan_OverShoulderMoveYaw(). */
-void ReiPan_FirstPersonLook(int stick_held);
+ * the view. Direction is the stick angle or 10 for neutral. */
+void ReiPan_FirstPersonLook(float direction);
 
 /* CharPlayerModel::UpdateLight(): non-zero while the first-person view is on
  * screen, with where it looks: the torch follows it. */
