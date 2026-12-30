@@ -54,6 +54,8 @@ static int reipan_slot_disk_size;
 #include "system/mc/prg/mc_check.h"             // MemoryCardCheckInit / Main
 #include "system/mc/prg/mc_check_broken.h"      // dir / file broken, new file
 #include "system/mc/prg/mc_check_card.h"        // MemoryCardSetAccessPort, the card watch
+#include "system/mc/prg/mc_save.h"              // PC fork: MemoryCardFileSaveInit / Main
+#include "reipan/save/reipan_save_codec.h"      // PC fork: EmptySlot, Seal, NativeSize, HeadSize
 #include "system/mc/prg/mc_load.h"              // MemoryCardFileLoadInit / Main
 #include "system/mc/prg/mc_set_data.h"          // paths, sizes, buffers, play data heads
 #include "system/os/system.h"                   // GetPALMode
@@ -65,6 +67,7 @@ static int reipan_slot_disk_size;
 #define MLG_MSG_NO_CARD     0x01            // not a PS2 card / the card went away (-0x14, -1)
 #define MLG_MSG_CARD_ERROR  0x02            // any other card error
 #define MLG_MSG_ASK         0x0e            // load this file? (yes / no)
+#define MLG_MSG_DELETE_ASK  0x40            // PC fork: Chinese clear confirmation (message.c)
 #define MLG_MSG_LOAD_ERROR  0x0f            // a file load failed
 #define MLG_MSG_LOADED      0x10            // the game was loaded
 #define MLG_MSG_NO_DATA     0x18            // unformatted / no game directory (-2, -4)
@@ -201,6 +204,11 @@ void McLoadGameEnd(void)
 // The steps
 // ══════════════════════════════════════════════════════════════════════
 
+static void McLoadGameMcClearInit(void);
+static void McLoadGameMcClearWait(void);
+static void McLoadGameMcHeadInit(void);
+static void McLoadGameMcHeadWait(void);
+
 // FF3 0x001d4808 (jump table 0x359f50): the init steps call their wait step
 // right after (a jal then a tail j in the same case).
 static void McLoadGameMcMain(void)
@@ -229,7 +237,20 @@ static void McLoadGameMcMain(void)
         McLoadGameMcFileSel();
         return;
     case MLG_STEP_ASK:
+    case MLG_STEP_DEL_ASK:
         McLoadGameMcConf();
+        return;
+    case MLG_STEP_DEL_CLR_INIT:
+        McLoadGameMcClearInit();
+        // fall through
+    case MLG_STEP_DEL_CLR_WAIT:
+        McLoadGameMcClearWait();
+        return;
+    case MLG_STEP_DEL_HEAD_INIT:
+        McLoadGameMcHeadInit();
+        // fall through
+    case MLG_STEP_DEL_HEAD_WAIT:
+        McLoadGameMcHeadWait();
         return;
     case MLG_STEP_SYS_LOAD_INIT:
         McLoadGameMcSystemLoadInit();
@@ -571,6 +592,20 @@ static void McLoadGameMcFileSelPad(void)
         McLoadGameSePlay(MLG_SE_BUZZER);
         return;
     }
+    /* PC fork: X clears the selected save, with a Chinese yes/no prompt. */
+    else if (CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_02], -1, 0) != 0)
+    {
+        if (mc_load_wrk.slot_flg[mc_load_wrk.slot] == 1)
+        {
+            McLoadGameSePlay(MLG_SE_OK);
+            mc_load_wrk.msg = MLG_MSG_DELETE_ASK;
+            mc_load_wrk.step = MLG_STEP_DEL_ASK;
+            mc_load_wrk.yesno = 1;
+            return;
+        }
+        McLoadGameSePlay(MLG_SE_BUZZER);
+        return;
+    }
     else
     {
         if (CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_CANCEL], MLG_SE_CANCEL, 0) != 0)
@@ -603,6 +638,20 @@ static void McLoadGameMcConfPad(void)
     }
     if (CheckPadTrgPlaySe((u_short)pad_key[PAD_KEY_OK], MLG_SE_OK, 0) != 0)
     {
+        if (mc_load_wrk.step == MLG_STEP_DEL_ASK)
+        {
+            if (mc_load_wrk.yesno == 0)
+            {
+                mc_load_wrk.msg = MLG_MSG_NONE;
+                mc_load_wrk.step = MLG_STEP_DEL_CLR_INIT;
+            }
+            else
+            {
+                mc_load_wrk.msg = MLG_MSG_SELECT;
+                mc_load_wrk.step = MLG_STEP_SELECT;
+            }
+            return;
+        }
         if (mc_load_wrk.yesno == 0)
         {
             mc_load_wrk.msg = MLG_MSG_LOADING;
@@ -619,6 +668,92 @@ static void McLoadGameMcConfPad(void)
         mc_load_wrk.msg = MLG_MSG_SELECT;
         mc_load_wrk.step = MLG_STEP_SELECT;
     }
+}
+
+/* PC fork: clear one save slot without deleting any directory entry.
+ *
+ * MemoryCardCheckDirBroken(0) requires the exact file count and total cluster
+ * size of the PS2 directory, so removing Zero3PlayN makes the whole card look
+ * corrupt.  Instead overwrite it with a blank card file (all zero, 0xffffffff
+ * checksum, the same layout as an untouched slot) and zero that slot's 36-byte
+ * MC_PLAY_DATA_HEAD in the 184-byte head file, resealing its int8 sum. */
+static int mc_del_slot = 0;
+static ReiPanSave::Bytes mc_del_empty;
+static ReiPanSave::Bytes mc_del_head;
+
+static void McLoadGameMcClearInit(void)
+{
+    char path_name[64];
+
+    mc_del_slot = mc_load_wrk.slot;
+    mc_del_empty = ReiPanSave::EmptySlot(ReiPanSave::NativeSize());
+    memset(path_name, 0, sizeof(path_name));
+    MemoryCardSetFilePath(path_name, 0, mc_del_slot + MLG_FILE_HEAD + 1);
+    MemoryCardFileSaveInit(0, 0, path_name, mc_del_empty.data(),
+                           (int)mc_del_empty.size());
+    mc_load_wrk.msg = MLG_MSG_NONE;
+    mc_load_wrk.step = MLG_STEP_DEL_CLR_WAIT;
+}
+
+static void McLoadGameMcClearWait(void)
+{
+    const int res = MemoryCardFileSaveMain();
+
+    if (res == 0)
+        return;
+    if (res < 0)
+    {
+        mc_load_wrk.msg = MLG_MSG_LOAD_ERROR;
+        mc_load_wrk.step = MLG_STEP_ERROR_INIT;
+        return;
+    }
+    mc_load_wrk.step = MLG_STEP_DEL_HEAD_INIT;
+}
+
+static void McLoadGameMcHeadInit(void)
+{
+    char path_name[64];
+    void *data = nullptr;
+
+    SetSave_PlayDataHead(&data);
+    mc_del_head.assign(ReiPanSave::HeadSize, 0);
+    if (data != nullptr)
+        memcpy(mc_del_head.data(), data, ReiPanSave::HeadSize - 4);
+    if (mc_del_slot >= 0 && mc_del_slot < SAVE_LOAD_SLOTS)
+        memset(mc_del_head.data() + mc_del_slot * 36, 0, 36);
+    ReiPanSave::Seal(mc_del_head);
+
+    memset(path_name, 0, sizeof(path_name));
+    MemoryCardSetFilePath(path_name, 0, MLG_FILE_HEAD);
+    MemoryCardFileSaveInit(0, 0, path_name, mc_del_head.data(),
+                           (int)mc_del_head.size());
+    mc_load_wrk.step = MLG_STEP_DEL_HEAD_WAIT;
+}
+
+static void McLoadGameMcHeadWait(void)
+{
+    const int res = MemoryCardFileSaveMain();
+
+    if (res == 0)
+        return;
+    if (res < 0)
+    {
+        mc_load_wrk.msg = MLG_MSG_LOAD_ERROR;
+        mc_load_wrk.step = MLG_STEP_ERROR_INIT;
+        return;
+    }
+    if (mc_del_slot >= 0 && mc_del_slot < SAVE_LOAD_SLOTS)
+    {
+        LiberateDataMemoryArea(&mc_load_wrk.tex[mc_del_slot]);
+        LiberateDataMemoryArea(&mc_load_wrk.chap_tex[mc_del_slot]);
+        mc_load_wrk.tex[mc_del_slot] = nullptr;
+        mc_load_wrk.chap_tex[mc_del_slot] = nullptr;
+        mc_load_wrk.snap_file[mc_del_slot] = -1;
+        mc_load_wrk.chap_file[mc_del_slot] = -1;
+    }
+    mc_del_empty.clear();
+    mc_del_head.clear();
+    mc_load_wrk.step = MLG_STEP_CHECK_INIT;
 }
 
 // Reads card file 0 (the system file).
