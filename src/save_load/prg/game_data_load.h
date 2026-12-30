@@ -67,6 +67,11 @@ enum MLG_STEP
     MLG_STEP_ERROR_INIT      = 12,      // an error message
     MLG_STEP_ERROR_WAIT      = 13,
     MLG_STEP_END_CONF        = 14,      // "loaded"
+    MLG_STEP_DEL_ASK         = 15,      // PC fork: clear this save? yes / no
+    MLG_STEP_DEL_CLR_INIT    = 16,      // PC fork: overwrite Zero3PlayN with an empty slot
+    MLG_STEP_DEL_CLR_WAIT    = 17,
+    MLG_STEP_DEL_HEAD_INIT   = 18,      // PC fork: clear that slot's head and reseal
+    MLG_STEP_DEL_HEAD_WAIT   = 19,
 };
 
 // The load screen's names for the steps it tests.
