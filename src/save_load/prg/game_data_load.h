@@ -67,6 +67,9 @@ enum MLG_STEP
     MLG_STEP_ERROR_INIT      = 12,      // an error message
     MLG_STEP_ERROR_WAIT      = 13,
     MLG_STEP_END_CONF        = 14,      // "loaded"
+    MLG_STEP_DEL_ASK         = 15,      // PC fork: delete this file? yes / no
+    MLG_STEP_DEL_INIT        = 16,      // PC fork: delete the chosen Zero3PlayN
+    MLG_STEP_DEL_WAIT        = 17,
 };
 
 // The load screen's names for the steps it tests.
