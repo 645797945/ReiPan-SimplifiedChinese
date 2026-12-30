@@ -1647,6 +1647,24 @@ u_char *GetMsgDataAddr(int msg_type, int msg_id)
         return message;
     }
 
+#ifdef REIPAN_SLPS_25544_CHS
+    /* PC fork: Chinese delete confirmation for the load screen, built from
+     * SLPS-25544 Chinese font glyphs:
+     * "从记忆卡插入口1的记忆卡(PS2)上 / 消除。可以吗？"
+     * Must run when FindMessage() misses: id 0x40 is not in the disc's table. */
+    if (use_chs_font_widths && msg_type == 0x83 && msg_id == 0x40)
+    {
+        static u_char del_ask[] = {
+            0x77, 0x8d, 0xf0, 0xb5, 0xf3, 0x4a, 0xf3, 0x4b, 0x7d,
+            0xf2, 0x30, 0xfc, 0x00, 0x54, 0x8d, 0xf0, 0xb5,
+            0xf3, 0x4a, 0x50, 0x10, 0x13, 0x37, 0x51, 0x62,
+            0xfe, 0xf3, 0x07, 0xf3, 0x08, 0xf1, 0x53, 0x63,
+            0x6a, 0xf0, 0x9d, 0xf0, 0x9e, MSG_CODE_END
+        };
+        return del_ask;
+    }
+#endif
+
     static u_char blank[] = {0xff, 0, 0, 0};
     static std::set<std::pair<int, int>> reported;
     if (reported.size() < 256 && reported.emplace(msg_type, msg_id).second)
