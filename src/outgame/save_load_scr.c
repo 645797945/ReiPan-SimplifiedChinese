@@ -582,7 +582,9 @@ static void SaveLoadScrSetClearHook(void)
 // FF3 0x00131ca0.
 static int SaveLoadScrIsAskStep(void)
 {
-    return mc_load_wrk.mode == MC_LOAD_MODE_SLOTS && mc_load_wrk.step == MC_LOAD_STEP_ASK;
+    return mc_load_wrk.mode == MC_LOAD_MODE_SLOTS &&
+           (mc_load_wrk.step == MC_LOAD_STEP_ASK ||
+            mc_load_wrk.step == MLG_STEP_DEL_ASK);
 }
 
 // Keeps the window open (again once it has closed) with McLoadGame's
